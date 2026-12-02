@@ -49,21 +49,28 @@ Run from the **sunsynk** repo root. Stop with a clear message unless **all** pas
 ## Implementation notes
 
 - Read current version from `[project]` → `version = "..."` in `pyproject.toml`.
+
 - Heading match is case-insensitive for `## Unreleased`; write `## Release <new_version>` (no `v`
   prefix).
+
 - Stage only `pyproject.toml`, `hass-addon-sunsynk-edge/CHANGELOG.md`,
   `hass-addon-sunsynk-multi/CHANGELOG.md`, and `www/docs/reference/multi-options.md` (if the edge
   prefixes were present). Include `uv.lock` if the version bump changed it. The multi CHANGELOG copy
   is the one allowed hand-edit under `hass-addon-sunsynk-multi/` in this skill (overwrite; do not
   merge).
+
 - When stripping edge prefixes, delete the HTML tag and the space after it so bullets stay
   `- \`OPTION\`` (or the table cell starts with the backtick). Do not touch the tip, and do not
   rewrite surrounding option text.
+
 - Do not copy `config.yaml` here. On a published release, `deployer2.yml` copies edge `config.yaml`,
   `translations/`, and `apparmor.txt` onto stable except `name`/`slug`, then sets `version` to the
   tag.
+
 - Commit message is exactly the new version string (e.g. `0.9.4`), nothing else.
+
 - Push: `git push` to `origin` on `main` (this skill authorizes push).
+
 - Draft release (after push), with network/`gh` permissions as needed:
 
   ```bash
@@ -72,6 +79,7 @@ Run from the **sunsynk** repo root. Stop with a clear message unless **all** pas
 
   Tag must be `v` + version (e.g. `v0.9.4`). CI strips the leading `v` when checking against
   `pyproject.toml`. Do **not** use `--latest` on a draft.
+
 - Do **not** publish the release; leave it draft so the user can review notes first.
   `release.published` is what starts CI.
 

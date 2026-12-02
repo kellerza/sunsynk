@@ -146,10 +146,13 @@ accidentally short together.
 ### USR-W630 Configuration (Wi-Fi)
 
    1. Connect the USR-W630 to your home network using the STA Interface Settings.
+
    2. Set Working Mode Configuration to `Modbus TCP<=>Modbus RTU`:
    ![working mode configuration](../images/usr-w630-01.png)
+
    3. Ensure "Modbus Polling" is disabled:
    ![modbus polling](../images/usr-w630-02.png)
+
    4. The add-on connects to `tcp://<server>:<port>`
       - The server address of the USR-W630 was obtained through DHCP. You can allocate a fixed IP on
         your router's DHCP settings. ![tcp server](../images/usr-w630-03.png =400x400)

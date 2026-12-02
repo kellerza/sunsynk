@@ -26,6 +26,7 @@ As part of the Github CI/CD pipeline VitePress will compile the static site and 
 Required: bun & git
 
 1. Clone the repo (ideally your fork) & change to the folder.
+
 2. Install all required packages
 
     ```bash
