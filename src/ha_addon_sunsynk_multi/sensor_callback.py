@@ -85,7 +85,7 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
 
         # Flush pending writes
         while ist.write_queue:
-            sensor, value = ist.write_queue.popitem()
+            sensor, value = ist.write_queue.popitem(last=False)
             if not isinstance(sensor, RWSensor):
                 continue
             await asyncio.sleep(0.1)
