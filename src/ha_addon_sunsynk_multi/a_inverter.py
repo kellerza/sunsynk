@@ -4,6 +4,7 @@ import asyncio
 import logging
 import statistics
 import time
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -65,8 +66,10 @@ class AInverter:
     _stale_quiet_until: float = 0
     _stale_enter_at: float = 0
 
-    write_queue: dict[Sensor, str | int | float | bool] = field(default_factory=dict)
-    """Write queue for RWSensors."""
+    write_queue: OrderedDict[Sensor, str | int | float | bool] = field(
+        default_factory=OrderedDict
+    )
+    """FIFO write queue for RWSensors; updates preserve a sensor's queue position."""
 
     # Reporting stats
     entity_timeout: MQTTSensorEntity = field(init=False)

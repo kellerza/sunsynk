@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from inspect import iscoroutinefunction
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -10,10 +10,38 @@ from ha_addon_sunsynk_multi.a_inverter import AInverter
 from ha_addon_sunsynk_multi.sensor_callback import SensorRun, build_callback_schedule
 from ha_addon_sunsynk_multi.sensor_options import SOPT, Sensor, SensorOption
 from ha_addon_sunsynk_multi.timer_schedule import Schedule
+from sunsynk.rwsensors import NumberRWSensor
 
 from .conftest import ist_factory
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_write_queue_flushes_in_fifo_order_with_replaced_value() -> None:
+    """Flush writes oldest-first while keeping replacement in the original position."""
+    original_sopts = list(SOPT.items())
+    SOPT.clear()
+    try:
+        ist = ist_factory()
+        first = NumberRWSensor(1, "first")
+        second = NumberRWSensor(2, "second")
+        ist.write_queue[first] = 1
+        ist.write_queue[second] = 2
+        ist.write_queue[first] = 3
+        ist.ss[first.id] = Mock()
+        ist.ss[second.id] = Mock()
+        ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
+        build_callback_schedule(ist)
+
+        await ist.cb.callback(1)
+
+        assert [
+            (args.args[0], args.args[1])
+            for args in ist.write_sensor.await_args_list  # type: ignore[attr-defined]
+        ] == [(first, 3), (second, 2)]
+    finally:
+        SOPT.clear()
+        SOPT.update(original_sopts)
 
 
 async def test_build_callback_schedule() -> None:
@@ -31,7 +59,7 @@ async def test_build_callback_schedule() -> None:
     dds = Mock()
     dds.side_effect = [read_s, report_s]
 
-    ist.write_queue = {}
+    ist.write_queue.clear()
     ist.index = 0
 
     with patch("ha_addon_sunsynk_multi.sensor_callback.defaultdict", dds):

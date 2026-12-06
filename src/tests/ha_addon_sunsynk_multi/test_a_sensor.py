@@ -1,9 +1,12 @@
 """States."""
 
 import logging
+from collections.abc import Callable, Coroutine
+from typing import Any, cast
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from mqtt_entity import MQTTEntity
+from mqtt_entity import MQTTEntity, MQTTRWEntity
 from mqtt_entity.helpers import hass_abbreviate
 
 from ha_addon_sunsynk_multi.a_inverter import STATE
@@ -16,11 +19,48 @@ from ha_addon_sunsynk_multi.sensor_options import (
     import_definitions,
 )
 from sunsynk.helpers import slug
+from sunsynk.rwsensors import SwitchRWSensor
 from sunsynk.sensors import Sensor
 
 from .conftest import NOSCHEDULE, ist_factory
 
 _LOG = logging.getLogger(__name__)
+
+
+@pytest.mark.asyncio
+async def test_replacing_pending_write_moves_sensor_to_back_of_queue() -> None:
+    """A replaced pending write gets a new FIFO position."""
+    ist = ist_factory()
+    first = SwitchRWSensor(1, "first")
+    second = SwitchRWSensor(2, "second")
+    first_state = ASensor(
+        opt=SensorOption(sensor=first, schedule=NOSCHEDULE, visible=True)
+    )
+    second_state = ASensor(
+        opt=SensorOption(sensor=second, schedule=NOSCHEDULE, visible=True)
+    )
+
+    with patch.object(ASensor, "publish", new_callable=AsyncMock):
+        first_entity = first_state.create_entity(ist)
+        second_state.create_entity(ist)
+        assert isinstance(first_entity, MQTTRWEntity)
+        assert first_entity.on_command is not None
+        assert second_state.entity is not None
+        assert isinstance(second_state.entity, MQTTRWEntity)
+        assert second_state.entity.on_command is not None
+
+        first_command = cast(
+            Callable[[str, str], Coroutine[Any, Any, None]], first_entity.on_command
+        )
+        second_command = cast(
+            Callable[[str, str], Coroutine[Any, Any, None]],
+            second_state.entity.on_command,
+        )
+        await first_command("ON", "")
+        await second_command("ON", "")
+        await first_command("OFF", "")
+
+    assert list(ist.write_queue.items()) == [(second, "ON"), (first, "OFF")]
 
 
 def test_create_entity() -> None:
