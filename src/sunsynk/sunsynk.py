@@ -23,6 +23,10 @@ from sunsynk.state import InverterState, group_sensors, register_map
 
 _LOG = logging.getLogger(__name__)
 
+WRITE_SPACING = 0.1
+WRITE_READ_DELAY = 0.1
+WRITE_VERIFY_ATTEMPTS = 5
+
 
 def _exc_label(err: BaseException) -> str:
     """Type name, plus message when the exception string is empty (TimeoutError)."""
@@ -157,7 +161,7 @@ class Sunsynk:
     async def write_sensor(
         self, sensor: RWSensor, value: ValType, *, msg: str = ""
     ) -> None:
-        """Write a sensor."""
+        """Write and verify a sensor."""
         regs = sensor.value_to_reg(value, self.state)
         # if bitmask we should READ the register first!!!
         if sensor.bitmask:
@@ -178,12 +182,60 @@ class Sunsynk:
                 "Writing sensor %s=%s Registers:%s %s",
                 (sensor.id, value, hex_str(regs, address=sensor.address), msg),
             )
-        for idx, addr in enumerate(sensor.address):
-            if idx:
-                await asyncio.sleep(0.05)
-            if not await self.write_register(address=addr, value=regs[idx]):
-                raise OSError(f"Failed to write register {addr}")
-            self.state.registers[addr] = regs[idx]
+
+        expected_value = sensor.reg_to_value(regs)
+        last_error: Exception | None = None
+        for attempt in range(1, WRITE_VERIFY_ATTEMPTS + 1):
+            delay_multiplier = 2 ** (attempt - 1)
+            await asyncio.sleep(WRITE_SPACING * delay_multiplier)
+            try:
+                for idx, addr in enumerate(sensor.address):
+                    if idx:
+                        await asyncio.sleep(0.05)
+                    if not await self.write_register(address=addr, value=regs[idx]):
+                        raise OSError(f"Failed to write register {addr}")
+
+                await asyncio.sleep(WRITE_READ_DELAY * delay_multiplier)
+                readback = await self.read_holding_registers(
+                    sensor.address[0], len(sensor.address)
+                )
+                if len(readback) != len(sensor.address):
+                    raise OSError(
+                        f"Response length mismatch reading {len(sensor.address)} "
+                        f"registers from {sensor.address[0]}: got {len(readback)}"
+                    )
+
+                actual_value = sensor.reg_to_value(tuple(readback))
+                if actual_value == expected_value:
+                    self.state.update(dict(zip(sensor.address, readback, strict=True)))
+                    return
+
+                last_error = OSError(
+                    f"readback mismatch: requested {expected_value}, read {actual_value}"
+                )
+                _LOG.warning(
+                    "Could not verify write for %s: requested %s, read %s "
+                    "(attempt %s/%s); retrying",
+                    sensor.id,
+                    expected_value,
+                    actual_value,
+                    attempt,
+                    WRITE_VERIFY_ATTEMPTS,
+                )
+            except Exception as err:
+                last_error = err
+                _LOG.warning(
+                    "Write verification failed for %s (attempt %s/%s): %s",
+                    sensor.id,
+                    attempt,
+                    WRITE_VERIFY_ATTEMPTS,
+                    err,
+                )
+
+        raise OSError(
+            f"Failed to verify write for {sensor.id} after "
+            f"{WRITE_VERIFY_ATTEMPTS} attempts"
+        ) from last_error
 
     async def read_holding_registers(self, start: int, length: int) -> Sequence[int]:
         """Read holding registers (FC03)."""
