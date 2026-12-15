@@ -11,6 +11,7 @@ from ha_addon_sunsynk_multi.sensor_callback import SensorRun, build_callback_sch
 from ha_addon_sunsynk_multi.sensor_options import SOPT, Sensor, SensorOption
 from ha_addon_sunsynk_multi.timer_schedule import Schedule
 from sunsynk.rwsensors import NumberRWSensor
+from sunsynk.state import InverterState
 
 from .conftest import ist_factory
 
@@ -30,15 +31,53 @@ async def test_write_queue_flushes_in_fifo_order_with_replaced_value() -> None:
         ist.write_queue[first] = 3
         ist.ss[first.id] = Mock()
         ist.ss[second.id] = Mock()
+        ist.state = InverterState()
         ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
+
+        async def read_sensor(*, sensors: list[Sensor], msg: str) -> bool:
+            sensor = sensors[0]
+            ist.state.values[sensor] = 3 if sensor is first else 2
+            return True
+
+        ist.read_sensors = AsyncMock(side_effect=read_sensor)  # type: ignore[method-assign]
         build_callback_schedule(ist)
 
-        await ist.cb.callback(1)
+        with patch(
+            "ha_addon_sunsynk_multi.sensor_callback.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            await ist.cb.callback(1)
 
         assert [
             (args.args[0], args.args[1])
             for args in ist.write_sensor.await_args_list  # type: ignore[attr-defined]
         ] == [(first, 3), (second, 2)]
+    finally:
+        SOPT.clear()
+        SOPT.update(original_sopts)
+
+
+async def test_write_queue_delegates_verification_to_sunsynk() -> None:
+    """Flush a queued write without duplicating verification in the callback."""
+    original_sopts = list(SOPT.items())
+    SOPT.clear()
+    try:
+        ist = ist_factory()
+        sensor = NumberRWSensor(1, "setting")
+        ist.write_queue[sensor] = 7
+        ist.ss[sensor.id] = Mock()
+        ist.state = InverterState()
+        ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
+        build_callback_schedule(ist)
+
+        with patch(
+            "ha_addon_sunsynk_multi.sensor_callback.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as sleep:
+            await ist.cb.callback(1)
+
+        ist.write_sensor.assert_awaited_once_with(sensor, 7)  # type: ignore[attr-defined]
+        sleep.assert_not_awaited()
     finally:
         SOPT.clear()
         SOPT.update(original_sopts)
