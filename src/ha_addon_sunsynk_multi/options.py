@@ -87,6 +87,12 @@ class Options(MQTTOptions):
     timeout: int = 3
     read_attempts: int = 3
     """FC03/FC16 tries per register group (worst-case wait is TIMEOUT * READ_ATTEMPTS)."""
+    write_spacing: float = 0.1
+    """Base delay before each configuration write; doubles after failed verification (0 disables)."""
+    write_read_delay: float = 0.05
+    """Base delay before verification read; doubles after failed verification (0 disables)."""
+    write_verify_attempts: int = 3
+    """Write/readback cycles for a configuration value."""
 
     stale_inverter_after_seconds: int = 60
     """Grace window (seconds) after each successful read: if failures continue past this deadline, enter stale quiet."""

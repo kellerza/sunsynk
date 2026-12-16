@@ -17,6 +17,25 @@ def test_load() -> None:
     assert OPT.prog_time_interval == 30
 
 
+def test_load_write_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Load configurable write delays and verification attempt count."""
+    monkeypatch.setattr(OPT, "write_spacing", 0.1)
+    monkeypatch.setattr(OPT, "write_read_delay", 0.05)
+    monkeypatch.setattr(OPT, "write_verify_attempts", 3)
+
+    OPT.load_dict(
+        {
+            "WRITE_SPACING": "0.2",
+            "WRITE_READ_DELAY": "0.3",
+            "WRITE_VERIFY_ATTEMPTS": "4",
+        }
+    )
+
+    assert OPT.write_spacing == 0.2
+    assert OPT.write_read_delay == 0.3
+    assert OPT.write_verify_attempts == 4
+
+
 def test_load_env() -> None:
     """Tests."""
     OPT.prog_time_interval = 15
