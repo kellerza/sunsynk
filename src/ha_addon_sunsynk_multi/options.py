@@ -88,9 +88,9 @@ class Options(MQTTOptions):
     read_attempts: int = 3
     """FC03/FC16 tries per register group (worst-case wait is TIMEOUT * READ_ATTEMPTS)."""
     write_spacing: float = 0.1
-    """Seconds to wait before each queued configuration write (0 disables)."""
+    """Base delay before each configuration write; doubles after failed verification (0 disables)."""
     write_read_delay: float = 0.05
-    """Seconds to wait between a configuration write and its verification read."""
+    """Base delay before verification read; doubles after failed verification (0 disables)."""
     write_verify_attempts: int = 3
     """Write/readback cycles for a configuration value."""
 

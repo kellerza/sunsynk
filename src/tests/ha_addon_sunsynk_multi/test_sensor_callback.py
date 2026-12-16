@@ -12,6 +12,7 @@ from ha_addon_sunsynk_multi.sensor_callback import SensorRun, build_callback_sch
 from ha_addon_sunsynk_multi.sensor_options import SOPT, Sensor, SensorOption
 from ha_addon_sunsynk_multi.timer_schedule import Schedule
 from sunsynk.rwsensors import NumberRWSensor
+from sunsynk.state import InverterState
 
 from .conftest import ist_factory
 
@@ -31,12 +32,15 @@ async def test_write_queue_flushes_in_fifo_order_with_replaced_value() -> None:
         ist.write_queue[first] = 3
         ist.ss[first.id] = Mock()
         ist.ss[second.id] = Mock()
+        ist.state = InverterState()
         ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
-        ist.read_sensors = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        ist.state.resolve_num.side_effect = lambda value, default=0: (
-            value if isinstance(value, int | float) else default
-        )
-        ist.state.__getitem__.side_effect = [3, 2]
+
+        async def read_sensor(*, sensors: list[Sensor], msg: str) -> bool:
+            sensor = sensors[0]
+            ist.state.values[sensor] = 3 if sensor is first else 2
+            return True
+
+        ist.read_sensors = AsyncMock(side_effect=read_sensor)  # type: ignore[method-assign]
         build_callback_schedule(ist)
 
         with patch(
@@ -76,12 +80,21 @@ async def test_write_verification_retries_and_respects_config(
         sensor = NumberRWSensor(1, "setting")
         ist.write_queue[sensor] = 7
         ist.ss[sensor.id] = Mock()
+        ist.state = InverterState()
+        ist.state.values[sensor] = read_values[0]
         ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
-        ist.read_sensors = AsyncMock(side_effect=read_results)  # type: ignore[method-assign]
-        ist.state.resolve_num.side_effect = lambda value, default=0: (
-            value if isinstance(value, int | float) else default
-        )
-        ist.state.__getitem__.side_effect = read_values
+
+        read_attempt = 0
+
+        async def read_sensor(*, sensors: list[Sensor], msg: str) -> bool:
+            nonlocal read_attempt
+            read_ok = read_results[read_attempt]
+            if read_ok:
+                ist.state.values[sensor] = read_values[read_attempt]
+            read_attempt += 1
+            return read_ok
+
+        ist.read_sensors = AsyncMock(side_effect=read_sensor)  # type: ignore[method-assign]
         monkeypatch.setattr(OPT, "write_spacing", 0.12)
         monkeypatch.setattr(OPT, "write_read_delay", 0.23)
         monkeypatch.setattr(OPT, "write_verify_attempts", 3)
@@ -96,7 +109,12 @@ async def test_write_verification_retries_and_respects_config(
         assert ist.write_sensor.await_count == expected_attempts  # type: ignore[attr-defined]
         assert ist.read_sensors.await_count == expected_attempts  # type: ignore[attr-defined]
         assert sleep.await_args_list == [
-            item for _ in range(expected_attempts) for item in (call(0.12), call(0.23))
+            item
+            for attempt in range(expected_attempts)
+            for item in (
+                call(0.12 * 2**attempt),
+                call(0.23 * 2**attempt),
+            )
         ]
     finally:
         SOPT.clear()

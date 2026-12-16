@@ -90,13 +90,14 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
             if not isinstance(sensor, RWSensor):
                 continue
             for attempt in range(1, OPT.write_verify_attempts + 1):
-                await asyncio.sleep(OPT.write_spacing)
+                delay_multiplier = 2 ** (attempt - 1)
+                await asyncio.sleep(OPT.write_spacing * delay_multiplier)
                 try:
                     expected_value = sensor.reg_to_value(
                         sensor.value_to_reg(value, ist.state)
                     )
                     await ist.write_sensor(sensor, value)
-                    await asyncio.sleep(OPT.write_read_delay)
+                    await asyncio.sleep(OPT.write_read_delay * delay_multiplier)
                     read_ok = await ist.read_sensors(sensors=[sensor], msg=sensor.name)
                 except Exception as err:
                     _LOG.error("Failed to write %s=%s: %s", sensor.id, value, err)

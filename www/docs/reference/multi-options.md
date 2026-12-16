@@ -170,15 +170,19 @@ Global. Change these when a gateway or RS485 link is unreliable.
 - `READ_ATTEMPTS` – Tries per holding-register read (FC03) and write (FC16). Default **3**, max
   **5**. Worst-case wait per group is `TIMEOUT × READ_ATTEMPTS`.
 
-- <i-mdi-dev-to class="vp-edge-option-icon" /> `WRITE_SPACING` – Seconds between configuration
-  writes queued by Home Assistant (default **0.1**). Set to **0** to disable.
+- <i-mdi-dev-to class="vp-edge-option-icon" /> `WRITE_SPACING` – Base delay before a configuration
+  write queued by Home Assistant (default **0.1**). It doubles after each failed readback before
+  retrying. Set to **0** to disable.
 
-- <i-mdi-dev-to class="vp-edge-option-icon" /> `WRITE_READ_DELAY` – Seconds to wait after a
-  configuration write before reading its value back (default **0.05**).
+- <i-mdi-dev-to class="vp-edge-option-icon" /> `WRITE_READ_DELAY` – Base delay after a configuration
+  write before reading its value back (default **0.05**). It doubles after each failed readback
+  before retrying.
 
 - <i-mdi-dev-to class="vp-edge-option-icon" /> `WRITE_VERIFY_ATTEMPTS` – Write-and-readback cycles
   for verifying a configuration change (default **3**, range **1–5**). Retries the write if the
-  read value does not match.
+  read value does not match. Both configured delays double after each failed readback. With the
+  defaults, write spacing is **0.1 / 0.2 / 0.4 s** and the write-to-read delay is
+  **0.05 / 0.1 / 0.2 s** across three attempts.
 
 - `TIMEOUT` – Seconds for connect and each register read/write attempt (default **3**, max **15**).
   Each group is tried `READ_ATTEMPTS` times. Increase on slow links. If timeouts persist, lower
