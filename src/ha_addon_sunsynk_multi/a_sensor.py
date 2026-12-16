@@ -22,6 +22,7 @@ from mqtt_entity.helpers import (
     hass_device_class,
 )
 
+from sunsynk.elinter_controls import timer_choices
 from sunsynk.helpers import ValType, slug
 from sunsynk.rwsensors import (
     NumberRWSensor,
@@ -111,6 +112,35 @@ class ASensor:
             return False
         return True
 
+    def _command_callback(self, ist: "AInverter", sensor: RWSensor) -> TopicCallback:
+        writer = ist.inv.verified_writer
+        if old_ent := ist.mqtt_dev.components.get(sensor.id):
+            if isinstance(old_ent, MQTTRWEntity) and old_ent.on_command is not None:
+                return old_ent.on_command
+
+        async def on_change(val: float | str | bool, _: str) -> None:
+            """On change callback."""
+            if sensor.trace:
+                _LOG._log(LOG_TRACE, "Queue update %s=%s", (sensor.id, val))
+            if writer and ist.lifecycle != "running":
+                _LOG.warning("Ignoring command for offline inverter: %s", sensor.id)
+                return
+            oldq = ist.write_queue.get(sensor)
+            ist.write_queue[sensor] = val
+            if oldq == val:
+                return
+            if oldq is not None:
+                _LOG.warning(
+                    "Write queued for %s. Skipped %s, queueing %s",
+                    sensor.id,
+                    oldq,
+                    val,
+                )
+            if writer is None:
+                await self.publish(val)
+
+        return on_change
+
     def create_entity(self, ist: "AInverter", /) -> MQTTEntity:  # noqa: PLR0911
         """Create HASS entity."""
         dev_id = ist.opt.serial_nr
@@ -134,7 +164,12 @@ class ASensor:
             "unit_of_measurement": sensor.unit,
         }
 
-        if isinstance(sensor, EnumSensor):
+        writer = ist.inv.verified_writer
+        if isinstance(sensor, EnumSensor) or (
+            isinstance(sensor, RWSensor)
+            and writer is not None
+            and not writer.can_write(sensor)
+        ):
             self.entity = MQTTSensorEntity(
                 **ent,
                 # options=sensor.available_values(),
@@ -153,30 +188,6 @@ class ASensor:
                 self.entity = MQTTSensorEntity(**ent, suggested_display_precision=1)
             return self.entity
 
-        def on_change_factory() -> TopicCallback:
-            if old_ent := ist.mqtt_dev.components.get(sensor.id):
-                if isinstance(old_ent, MQTTRWEntity) and old_ent.on_command is not None:
-                    return old_ent.on_command
-
-            async def on_change(val: float | str | bool, _: str) -> None:
-                """On change callback."""
-                if sensor.trace:
-                    _LOG._log(LOG_TRACE, "Queue update %s=%s", (sensor.id, val))
-                oldq = ist.write_queue.get(sensor)
-                ist.write_queue[sensor] = val
-                if oldq == val:
-                    return
-                if oldq is not None:
-                    _LOG.warning(
-                        "Write queued for %s. Skipped %s, queueing %s",
-                        sensor.id,
-                        oldq,
-                        val,
-                    )
-                await self.publish(val)
-
-            return on_change
-
         ent["entity_category"] = "config"
         ent["icon"] = hass_default_rw_icon(unit=sensor.unit)
 
@@ -187,9 +198,13 @@ class ASensor:
                 min=ist.state.resolve_num(sensor.min, 0),
                 max=ist.state.resolve_num(sensor.max, 100),
                 mode=OPT.number_entity_mode,
-                step=0.1 if sensor.factor < 1 else 1,
-                suggested_display_precision=1,
-                on_command=on_change_factory(),
+                step=abs(sensor.factor)
+                if writer
+                else (0.1 if sensor.factor < 1 else 1),
+                suggested_display_precision=2
+                if writer and abs(sensor.factor) == 0.01
+                else 1,
+                on_command=self._command_callback(ist, sensor),
             )
             return self.entity
 
@@ -197,7 +212,7 @@ class ASensor:
             self.entity = MQTTSwitchEntity(
                 **ent,
                 command_topic=command_topic,
-                on_command=on_change_factory(),
+                on_command=self._command_callback(ist, sensor),
             )
             return self.entity
 
@@ -206,7 +221,7 @@ class ASensor:
                 **ent,
                 command_topic=command_topic,
                 options=sensor.available_values(),
-                on_command=on_change_factory(),
+                on_command=self._command_callback(ist, sensor),
             )
             return self.entity
 
@@ -215,8 +230,10 @@ class ASensor:
             self.entity = MQTTSelectEntity(
                 **ent,
                 command_topic=command_topic,
-                options=sensor.available_values(OPT.prog_time_interval, ist.state),
-                on_command=on_change_factory(),
+                options=timer_choices(sensor, ist.state, OPT.prog_time_interval)
+                if writer
+                else sensor.available_values(OPT.prog_time_interval, ist.state),
+                on_command=self._command_callback(ist, sensor),
             )
             return self.entity
 
@@ -225,7 +242,7 @@ class ASensor:
         self.entity = MQTTTextEntity(
             **ent,
             command_topic=command_topic,
-            on_command=on_change_factory(),
+            on_command=self._command_callback(ist, sensor),
         )
         return self.entity
 

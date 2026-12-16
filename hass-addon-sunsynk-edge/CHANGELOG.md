@@ -6,6 +6,7 @@
 
 ======= All items below are changes since add-on **1.3.0**.
 
+- Monitor Sunsynk inverters over local HTTP with an E-Linter logger and optionally control single-phase hybrids.
 - TCP/UDP: recycle the Modbus connection when every attempt of a read times out, so a gateway
   session that stopped answering no longer stalls polling until the kernel drops the socket (~16
   min).

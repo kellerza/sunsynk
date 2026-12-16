@@ -8,6 +8,11 @@ configuration:
 
       If PORT is a blank string "" the selected DEBUG_DEVICE will be used.
 
+      For a Sunsynk E-Linter logger, use PORT `elinter://192.168.1.182`
+      with your logger's local IPv4 address. Controls are off by default.
+      Set ELINTER_ALLOW_WRITES to true only for a supported single-phase hybrid.
+      List each control in SENSORS. Groups can enable basic timer controls.
+
       Use PORT `solarman-tcp://host:8899` plus DONGLE_SERIAL_NUMBER for a
       Solarman Wi-Fi dongle. Otherwise use tcp://, serial-tcp://, udp://,
       or a serial device path (tmodbus). Prefix `pymodbus-` for the pymodbus backend.
