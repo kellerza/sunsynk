@@ -62,7 +62,6 @@ class AInverter:
     lifecycle: AInverterLifecycle = field(default="starting", init=False)
     """Where this inverter is in the add-on poll loop (see `AInverterLifecycle`)."""
 
-    _clock_ready: bool = False
     _stale_quiet_until: float = 0
     _stale_enter_at: float = 0
 
@@ -147,10 +146,6 @@ class AInverter:
         try:
             self.serial_matches_config()
             _LOG.info("Inverter %s (%s): resumed", self.index, self.opt.ha_prefix)
-            if (clock := self.ss.get("date_time")) and clock.entity:
-                self._clock_ready = False
-                topic = f"{clock.entity.state_topic}/availability"
-                await MQTT.publish_availability(topic, False, retain=True)
             await self.set_lifecycle("running")
         except ValueError as err:
             await self.lifecycle_enter_stale(str(err))
@@ -196,16 +191,7 @@ class AInverter:
         """Read from the Modbus interface."""
         await asyncio.sleep(0.005)
         try:
-            clock = None if self._clock_ready else self.ss.get("date_time")
-            if clock and clock.entity:
-                sensors = list(sensors)
             await self.inv.read_sensors(sensors)
-            if clock and clock.entity and clock.opt.sensor in sensors:
-                if (value := self.state[clock.opt.sensor]) is not None:
-                    await clock.publish(value)
-                    topic = f"{clock.entity.state_topic}/availability"
-                    await MQTT.publish_availability(topic, True, retain=True)
-                    self._clock_ready = True
             self.read_errors = 0
             self._stale_enter_at = time.monotonic() + OPT.stale_inverter_after_seconds
             return True
@@ -362,12 +348,6 @@ class AInverter:
                 continue
             try:
                 s.entity = s.create_entity(self)  # type: ignore[arg-type]
-                if s.opt.sensor.id == "date_time" and s.opt.schedule.read_every:
-                    s.entity.discovery_extra["availability"] = [
-                        {"topic": MQTT.availability_topic},
-                        {"topic": self.availability_topic},
-                        {"topic": f"{s.entity.state_topic}/availability"},
-                    ]
                 self.mqtt_dev.components[s.opt.sensor.id] = s.entity
             except Exception as err:
                 _LOG.error("Could not create MQTT entity for %s: %s", s, err)
@@ -375,23 +355,8 @@ class AInverter:
     async def hass_discover_sensors(self, *, mqtt_connect: bool = False) -> bool:
         """Discover all sensors."""
         self.hass_create_discovery_info()
-        if mqtt_connect and "date_time" in self.ss:
-            # Keep the will, but reset retained clock availability before going online.
-            topic = MQTT.availability_topic
-            MQTT.client.will_set(topic, "offline", retain=True)
-            MQTT.availability_topic = ""
-            try:
-                await MQTT.connect(OPT, wait_connected=True)
-                for inverter in STATE:
-                    prefix = inverter.opt.ha_prefix
-                    clock_topic = f"{SS_TOPIC}/{prefix}/date_time/availability"
-                    await MQTT.publish_availability(clock_topic, False, retain=True)
-            finally:
-                MQTT.availability_topic = topic
-            await MQTT.publish_availability(topic, True, retain=True)
-        elif mqtt_connect:
-            await MQTT.connect(OPT)
         if mqtt_connect:
+            await MQTT.connect(OPT)
             await MQTT.monitor_homeassistant_status()
         if self.entity_near_realtime is not None:
             await self.entity_near_realtime.send_state(MQTT, "OFF", retain=True)
@@ -408,8 +373,8 @@ class AInverter:
         for sopt in soptions.values():
             sen = sopt.sensor
             self.state.track(sen)
-            # Retained: HA gets the state as soon as it subscribes after discovery.
-            self.ss[sen.id] = ASensor(opt=sopt, retain=True)
+            # A new subscriber should wait for the next clock reading.
+            self.ss[sen.id] = ASensor(opt=sopt, retain=sen.id != "date_time")
 
     def create_stats_entities(self) -> None:
         """Create entities."""

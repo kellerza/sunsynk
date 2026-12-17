@@ -1,7 +1,7 @@
 """Tests for ha_addon_sunsynk_multi.a_inverter."""
 
 import time
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from modbus_connection import ModbusTimeoutError
@@ -9,13 +9,7 @@ from modbus_connection import ModbusTimeoutError
 from ha_addon_sunsynk_multi.a_inverter import AInverter
 from ha_addon_sunsynk_multi.a_sensor import MQTT
 from ha_addon_sunsynk_multi.options import OPT, InverterOptions
-from ha_addon_sunsynk_multi.sensor_options import (
-    DEFS,
-    SensorOption,
-    SensorOptions,
-    import_definitions,
-)
-from ha_addon_sunsynk_multi.timer_schedule import Schedule
+from ha_addon_sunsynk_multi.sensor_options import DEFS, import_definitions
 from sunsynk.definitions.single_phase import SENSORS
 from sunsynk.identity import Identity
 from sunsynk.state import InverterState
@@ -315,51 +309,3 @@ async def test_read_identity_retries_dropped_reply(state: InverterState) -> None
 
     assert unit.read_holding_registers.await_count == 2
     assert identity.serial == "2303218594"
-
-
-@pytest.mark.parametrize("startup", [True, False], ids=["restart", "reconnect"])
-async def test_clock_waits_for_read(state: InverterState, startup: bool) -> None:
-    """HA remembers the previous time while the inverter is offline."""
-    import_definitions()
-    clock = SENSORS.all["date_time"]
-    options = SensorOptions()
-    options[clock] = SensorOption(clock, Schedule(read_every=60), visible=True)
-    opt = InverterOptions(modbus_id=1, ha_prefix="ss", serial_nr="888")
-    unit = AsyncMock()
-    ist = _ist(opt, Sunsynk(unit=unit, state=state), state=state)
-    ist.init_sensors(options)
-    topic = "SS/ss/date_time"
-    availability = f"{topic}/availability"
-    with (
-        patch("ha_addon_sunsynk_multi.a_inverter.STATE", [ist]),
-        patch.object(MQTT, "devs", []),
-        patch.object(MQTT, "availability_topic", "SS/app"),
-        patch.object(MQTT, "connect"),
-        patch.object(MQTT, "monitor_homeassistant_status"),
-        patch.object(MQTT, "client"),
-        patch.object(MQTT, "publish") as publish,
-        patch.object(ist, "read_identity"),
-    ):
-        await ist.hass_discover_sensors(mqtt_connect=startup)
-        if not startup:
-            unit.read_holding_registers.return_value = [0x1A0C, 0x0D00, 0x1D39]
-            await ist.read_sensors(sensors=[clock])
-            publish.reset_mock()
-            ist.identity = MagicMock(serial="888")
-            ist.lifecycle = "stale_quiet"
-            await ist.lifecycle_attempt_recovery()
-        unit.read_holding_registers.return_value = [0x1A0C, 0x0D00, 0x2327]
-        await ist.read_sensors(sensors=[clock])
-        online = "SS/app" if startup else ist.availability_topic
-        topics = {topic, availability, online}
-        messages = [c for c in publish.await_args_list if c.args[0] in topics]
-        assert messages[-4:] == [
-            call(availability, "offline", retain=True),
-            call(online, "online", retain=True),
-            call(topic, "2026-12-13 0:35:39", retain=True),
-            call(availability, "online", retain=True),
-        ]
-        entity = ist.ss["date_time"].entity
-        assert (
-            entity and {"topic": availability} in entity.discovery_extra["availability"]
-        )
