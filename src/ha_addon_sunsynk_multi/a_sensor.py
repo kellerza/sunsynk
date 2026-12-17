@@ -67,23 +67,13 @@ class ASensor:
 
     _last: ValType = None
     retain: bool = False
-    ready: bool | None = None
-    """Last retained availability for this sensor after a startup or recovery."""
-
-    async def set_ready(self, ready: bool) -> None:
-        """Only publish changes after initialising the retained topic."""
-        if self.entity is not None and self.ready != ready:
-            await MQTT.publish_availability(
-                f"{self.entity.state_topic}/availability", ready, retain=True
-            )
-            self.ready = ready
 
     @property
     def value(self) -> ValType:
         """Return the last value."""
         return self._last
 
-    async def publish(self, val: ValType, *, force: bool = False) -> None:
+    async def publish(self, val: ValType) -> None:
         """Set the value through MQTT."""
         if self.entity is None:
             _LOG.error("no entity %s", self.name)
@@ -91,7 +81,7 @@ class ASensor:
         if val is None:
             _LOG.debug("Cannot publish %s: value is None", self.name)
             return
-        if not force and self._last == val and self.retain:
+        if self._last == val and self.retain:
             return
         if self.opt.sensor.trace:
             _LOG._log(

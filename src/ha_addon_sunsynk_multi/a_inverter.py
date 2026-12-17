@@ -62,9 +62,7 @@ class AInverter:
     lifecycle: AInverterLifecycle = field(default="starting", init=False)
     """Where this inverter is in the add-on poll loop (see `AInverterLifecycle`)."""
 
-    refresh_pending: bool = field(default=False, init=False)
-    """Allow normal writes but keep MQTT offline until the first fresh state batch."""
-
+    _clock_ready: bool = False
     _stale_quiet_until: float = 0
     _stale_enter_at: float = 0
 
@@ -103,32 +101,11 @@ class AInverter:
         try:
             await MQTT.publish_availability(
                 self.availability_topic,
-                self.lifecycle == "running" and not self.refresh_pending,
+                self.lifecycle == "running",
                 retain=True,
             )
         except Exception as err:
             _LOG.debug("Lifecycle availability publish failed: %s", err)
-
-    async def refresh_sensors(self, sensors: set[Sensor]) -> None:
-        """Publish complete samples before releasing their availability topics."""
-        fresh = {
-            s
-            for s in sensors
-            if self.state.last_update.issuperset(s.address)
-            and self.state[s] is not None
-        }
-        for sensor in fresh:
-            if sensor in self.state.history:
-                self.state.history[sensor][:] = self.state.history[sensor][-1:]
-        await self.publish_sensors(states={self.ss[s.id]: self.state[s] for s in fresh})
-        for sensor in sensors:
-            await self.ss[sensor.id].set_ready(sensor in fresh)
-        if not self.refresh_pending:
-            return
-        if self.lifecycle != "running" or not MQTT.client.is_connected():
-            return
-        await MQTT.publish_availability(self.availability_topic, True, retain=True)
-        self.refresh_pending = False
 
     async def lifecycle_enter_stale(self, reason: str | None = None) -> bool:
         """Start or extend stale quiet: refresh deadline, set lifecycle, and log."""
@@ -170,8 +147,11 @@ class AInverter:
         try:
             self.serial_matches_config()
             _LOG.info("Inverter %s (%s): resumed", self.index, self.opt.ha_prefix)
-            self.refresh_pending = True
-            self.lifecycle = "running"
+            if (clock := self.ss.get("date_time")) and clock.entity:
+                self._clock_ready = False
+                topic = f"{clock.entity.state_topic}/availability"
+                await MQTT.publish_availability(topic, False, retain=True)
+            await self.set_lifecycle("running")
         except ValueError as err:
             await self.lifecycle_enter_stale(str(err))
             return
@@ -215,20 +195,23 @@ class AInverter:
     async def read_sensors(self, *, sensors: Iterable[Sensor], msg: str = "") -> bool:
         """Read from the Modbus interface."""
         await asyncio.sleep(0.005)
-        self.state.last_update = frozenset()
         try:
+            clock = None if self._clock_ready else self.ss.get("date_time")
+            if clock and clock.entity:
+                sensors = list(sensors)
             await self.inv.read_sensors(sensors)
+            if clock and clock.entity and clock.opt.sensor in sensors:
+                if (value := self.state[clock.opt.sensor]) is not None:
+                    await clock.publish(value)
+                    topic = f"{clock.entity.state_topic}/availability"
+                    await MQTT.publish_availability(topic, True, retain=True)
+                    self._clock_ready = True
             self.read_errors = 0
             self._stale_enter_at = time.monotonic() + OPT.stale_inverter_after_seconds
             return True
         except ExceptionGroup as err:
             self.read_errors += 1
-            # The driver updates successful blocks before raising the group.
-            if self.state.last_update:
-                self._stale_enter_at = (
-                    time.monotonic() + OPT.stale_inverter_after_seconds
-                )
-            elif await self.lifecycle_enter_stale():
+            if await self.lifecycle_enter_stale():
                 return False
             if msg:
                 arg0, *argn = err.args if err.args else ("",)
@@ -288,9 +271,7 @@ class AInverter:
             if value is None:
                 await state.publish(self.state[state.opt.sensor])
             else:
-                await state.publish(
-                    value, force=self.refresh_pending or state.ready is False
-                )
+                await state.publish(value)
 
     async def connect(self) -> None:
         """Connect."""
@@ -326,8 +307,7 @@ class AInverter:
                 f"No response on the Modbus interface {self.opt.port}, "
                 "see https://kellerza.github.io/sunsynk/guide/fault-finding"
             )
-        self.refresh_pending = True
-        self.lifecycle = "running"
+        await self.set_lifecycle("running")
 
         tab = pretty_table_sensors(sensors, self.state, [], {})
         _LOG.info("Inverter %s - startup sensors\n%s", self.index, tab)
@@ -382,15 +362,11 @@ class AInverter:
                 continue
             try:
                 s.entity = s.create_entity(self)  # type: ignore[arg-type]
-                if s.opt.schedule.read_every:
-                    # Component availability overrides the device list. Keep both topics.
-                    topics = (
-                        MQTT.availability_topic,
-                        self.availability_topic,
-                        f"{s.entity.state_topic}/availability",
-                    )
+                if s.opt.sensor.id == "date_time" and s.opt.schedule.read_every:
                     s.entity.discovery_extra["availability"] = [
-                        {"topic": topic} for topic in topics if topic
+                        {"topic": MQTT.availability_topic},
+                        {"topic": self.availability_topic},
+                        {"topic": f"{s.entity.state_topic}/availability"},
                     ]
                 self.mqtt_dev.components[s.opt.sensor.id] = s.entity
             except Exception as err:
@@ -399,22 +375,23 @@ class AInverter:
     async def hass_discover_sensors(self, *, mqtt_connect: bool = False) -> bool:
         """Discover all sensors."""
         self.hass_create_discovery_info()
-        if mqtt_connect:
-            # The broker can still hold per-inverter "online" from the last process.
-            # Install the will now, but defer mqtt_entity's automatic online until
-            # every per-inverter topic has been reset.
+        if mqtt_connect and "date_time" in self.ss:
+            # Keep the will, but reset retained clock availability before going online.
             topic = MQTT.availability_topic
             MQTT.client.will_set(topic, "offline", retain=True)
             MQTT.availability_topic = ""
             try:
                 await MQTT.connect(OPT, wait_connected=True)
                 for inverter in STATE:
-                    await MQTT.publish_availability(
-                        inverter.availability_topic, False, retain=True
-                    )
+                    prefix = inverter.opt.ha_prefix
+                    clock_topic = f"{SS_TOPIC}/{prefix}/date_time/availability"
+                    await MQTT.publish_availability(clock_topic, False, retain=True)
             finally:
                 MQTT.availability_topic = topic
             await MQTT.publish_availability(topic, True, retain=True)
+        elif mqtt_connect:
+            await MQTT.connect(OPT)
+        if mqtt_connect:
             await MQTT.monitor_homeassistant_status()
         if self.entity_near_realtime is not None:
             await self.entity_near_realtime.send_state(MQTT, "OFF", retain=True)

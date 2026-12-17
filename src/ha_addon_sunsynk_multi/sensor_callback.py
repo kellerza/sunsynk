@@ -73,7 +73,6 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
 
     async def callback_sensor(now: int) -> None:  # noqa: PLR0915 PLR0912
         """Read or write sensors."""
-        nonlocal atsk
         sensors_to_read: set[Sensor] = set()
         sensors_to_publish: set[ASensor] = set()
 
@@ -98,23 +97,6 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
             except Exception as err:
                 _LOG.error("Failed to write %s=%s: %s", sensor.id, value, err)
 
-        if ist.lifecycle != "running":
-            return
-
-        if ist.refresh_pending:
-            # Refresh every schedule once, after queued writes and before going online.
-            for sec, srun in ist.sched.read.items():
-                sensors_to_read.update(s.sensor for s in srun.sensors)
-                srun.next_run = now + sec
-            if sensors_to_read:
-                ok = await ist.read_sensors(sensors=sensors_to_read, msg="refresh")
-                if not ok and not ist.state.last_update:
-                    return
-            if atsk and not atsk.done():
-                await atsk
-            await ist.refresh_sensors(sensors_to_read)
-            return
-
         # add all read items
         for sec, srun in ist.sched.read.items():
             if now % sec == 0 or srun.next_run <= now:
@@ -128,10 +110,6 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
                 msg="poll_need_to_read",
             )
             sensors_to_publish.update(ist.ss[s.id] for s in sensors_to_read)
-
-        retry = {s for s in sensors_to_read if ist.ss[s.id].ready is False}
-        if retry:
-            await ist.refresh_sensors(retry)
 
         # Publish to MQTT
         pub: dict[ASensor, ValType] = {}
@@ -193,8 +171,8 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
                         _LOG.warning("No history for %s", sensor)
                 srun.next_run = now + sec
 
-        pub = {a: v for a, v in pub.items() if a.ready is not False}
         if pub:
+            nonlocal atsk
             atsk = asyncio.create_task(ist.publish_sensors(states=pub))
 
     ist.cb = AsyncCallback(
