@@ -373,8 +373,8 @@ class AInverter:
         for sopt in soptions.values():
             sen = sopt.sensor
             self.state.track(sen)
-            # Retained: HA gets the state as soon as it subscribes after discovery.
-            self.ss[sen.id] = ASensor(opt=sopt, retain=True)
+            # A new subscriber should wait for the next clock reading.
+            self.ss[sen.id] = ASensor(opt=sopt, retain=sen.id != "date_time")
 
     def create_stats_entities(self) -> None:
         """Create entities."""
