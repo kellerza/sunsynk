@@ -15,6 +15,8 @@
   integration reload without a preceding **offline**; #48). Each **online** restarts the timer so
   subscribe races still publish once. [mqtt-entity]
 - Failed Modbus writes no longer update the local register cache. #692
+- Publish current readings before MQTT reports an inverter online after startup or Modbus recovery.
+  A sensor that misses the first refresh stays unavailable until it has a complete reading.
 - Fix AsyncCallback checks. #693
 - Bump whenever to 0.11
 - `serial-tcp://` uses `ModbusSerialParams(socket://…)` (modbus-connection 4.12+); timeouts

@@ -240,16 +240,24 @@ MQTT_PASSWORD: my-secure-password
 
 ::: details Availability topics (advanced)
 
-Discovery uses two **retained** topics. Home Assistant availability mode **all** requires **both**
-to be **online**:
+After a Modbus reconnect or an add-on restart, the add-on checks the serial number and processes queued writes.
+It then reads all regularly polled sensors once, even if their next read is due later.
+It publishes current readings before Home Assistant shows the inverter as available.
 
-- **`SS/availability_<joined>`** – MQTT session for the whole add-on. `<joined>` is every inverter’s
-  slugged `HA_PREFIX`, sorted alphabetically, joined with `_`. Examples: one inverter `ss` →
-  `SS/availability_ss`; two inverters `shed` and `house` → `SS/availability_house_shed`. **offline**
-  when the MQTT client disconnects (broker last will) or crashes before the will is cleared.
-- **`SS/availability_1_<HA_PREFIX>`** – Per-inverter poll loop. **offline** when that inverter is
-  not polling (repeated read errors / stale skip, or reconnecting Modbus while the broker session is
-  still up).
+If one register block fails, sensors that need it stay unavailable until their next successful scheduled read.
+The other sensors can recover.
+If no block responds, the existing stale inverter timeout and pause still apply.
+
+Home Assistant requires all the retained availability topics for an entity to be `online`.
+
+- `SS/availability_<joined>` tracks the add-on's MQTT connection.
+  The suffix joins the sorted inverter prefixes with underscores, for example `SS/availability_house_shed`.
+  The broker publishes `offline` if the connection drops.
+- `SS/availability_1_<HA_PREFIX>` tracks one inverter.
+  It stays `offline` during the stale pause and the first refresh.
+- `SS/<HA_PREFIX>/<sensor_id>/availability` applies to regularly polled entities.
+  It tracks whether that sensor has a complete reading since the last restart or reconnect.
+  The add-on publishes it at startup and when the value changes.
 
 :::
 

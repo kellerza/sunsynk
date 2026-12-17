@@ -19,6 +19,8 @@ class InverterState:
 
     values: dict[Sensor, ValType] = field(default_factory=dict)
     registers: dict[int, int] = field(default_factory=dict)
+    last_update: frozenset[int] = field(default_factory=frozenset, init=False)
+    """Register addresses actually received in the latest batch, including unchanged values."""
     onchange: Callable[[Sensor, ValType, ValType], None] | None = None
     history: dict[Sensor, list[NumType]] = field(init=False)
     """Historic values for numeric types."""
@@ -112,6 +114,7 @@ class InverterState:
                     self.historynn[sen].pop(0)
 
         self.registers.update(new_regs)
+        self.last_update = frozenset(new_regs)
 
         for sen, (new, old) in changed.items():
             if self.onchange is not None:
