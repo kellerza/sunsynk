@@ -15,6 +15,7 @@ from modbus_connection import (
     ModbusTimeoutError,
 )
 from tmodbus.exceptions import InvalidResponseError
+from tmodbus.pdu.base import BasePDU
 from tmodbus.pdu.holding_registers import (
     ReadHoldingRegistersPDU,
     WriteMultipleRegistersPDU,
@@ -31,10 +32,15 @@ from sunsynk.elinter_controls import (
 from sunsynk.helpers import RegType, ValType
 from sunsynk.rwsensors import NumberRWSensor, RWSensor, TimeRWSensor
 from sunsynk.state import InverterState
-from sunsynk.sunsynk import WriteUnconfirmed
 
+_LOG = logging.getLogger(__name__)
 ELINTER_SCHEME = "elinter://"
 MAX_RESPONSE = 4096
+LINK_ERRORS = (ModbusConnectionError, ModbusProtocolError, ModbusTimeoutError)
+
+
+class WriteUnconfirmed(ModbusProtocolError):
+    """The request was sent, but the resulting state is unknown."""
 
 
 class LoggerBusy(ModbusProtocolError):
@@ -75,21 +81,20 @@ class ElinterUnit:
     async def read_holding_registers(self, address: int, count: int) -> list[int]:
         """Serialize reads and let the existing Sunsynk retry loop handle failures."""
         async with self._lock:
-            return await self._read_once(address, count)
+            return await self._exchange(ReadHoldingRegistersPDU(address, count))
 
     async def _read(self, address: int, count: int) -> list[int]:
         """Retry only FC03 reads inside an already locked write transaction."""
+        pdu = ReadHoldingRegistersPDU(address, count)
         for attempt in range(1, self.read_attempts):
             try:
-                return await self._read_once(address, count)
-            except (ModbusConnectionError, ModbusProtocolError, ModbusTimeoutError):
-                logging.getLogger(__name__).debug(
-                    "Retrying E-Linter read after attempt %s", attempt
-                )
-        return await self._read_once(address, count)
+                return await self._exchange(pdu)
+            except LINK_ERRORS:
+                _LOG.debug("Retrying E-Linter read after attempt %s", attempt)
+        return await self._exchange(pdu)
 
-    async def _read_once(self, address: int, count: int) -> list[int]:
-        pdu = ReadHoldingRegistersPDU(address, count)
+    async def _exchange[T](self, pdu: BasePDU[T]) -> T:
+        """Send one request. Only the caller may retry a read."""
         payload = bytes([self.server_id]) + pdu.encode_request()
         frame = payload + calculate_crc16(payload)
         self.connected = False
@@ -102,7 +107,7 @@ class ElinterUnit:
                 or not validate_crc16(reply)
             ):
                 raise ModbusProtocolError("Invalid E-Linter unit or CRC")
-            registers = pdu.decode_response(reply[1:-2])
+            result = pdu.decode_response(reply[1:-2])
         except LoggerBusy:
             delay = 5.0
             raise
@@ -115,7 +120,7 @@ class ElinterUnit:
         else:
             delay = 0.4
             self.connected = True
-            return registers
+            return result
         finally:
             await asyncio.sleep(max(self.message_spacing, delay))
 
@@ -194,12 +199,7 @@ class ElinterUnit:
                 await self._check_identity()
                 actual = tuple(await self._read(address, len(words)))
                 confirmed = matches(sensor, words, actual, sent)
-            except (
-                ValueError,
-                ModbusConnectionError,
-                ModbusProtocolError,
-                ModbusTimeoutError,
-            ) as exc:
+            except (ValueError, *LINK_ERRORS) as exc:
                 raise WriteUnconfirmed(
                     f"Outcome unknown. Check the inverter. {exc}"
                 ) from exc
@@ -210,32 +210,10 @@ class ElinterUnit:
             return actual
 
     async def _send_once(self, address: int, values: list[int]) -> None:
-        pdu = WriteMultipleRegistersPDU(address, values)
-        payload = bytes([self.server_id]) + pdu.encode_request()
-        self.connected = False
         try:
-            reply = await self._post(payload + calculate_crc16(payload))
-            if (
-                len(reply) != 8
-                or reply[0] != self.server_id
-                or not validate_crc16(reply)
-            ):
-                raise ModbusProtocolError("Invalid E-Linter acknowledgement")
-            pdu.decode_response(reply[1:-2])
-        except LoggerBusy:
-            await asyncio.sleep(5)
-        except (
-            TimeoutError,
-            aiohttp.ClientError,
-            ModbusConnectionError,
-            ModbusProtocolError,
-            InvalidResponseError,
-        ):
-            logging.getLogger(__name__).warning(
-                "No valid E-Linter acknowledgement. Checking the setting"
-            )
-            await asyncio.sleep(1)
-        await asyncio.sleep(max(self.message_spacing, 0.4))
+            await self._exchange(WriteMultipleRegistersPDU(address, values))
+        except LINK_ERRORS:
+            _LOG.warning("No valid E-Linter acknowledgement. Checking the setting")
 
     async def _check_identity(self) -> None:
         words = await self._read(0, 8)

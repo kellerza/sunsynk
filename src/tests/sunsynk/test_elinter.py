@@ -12,7 +12,7 @@ from tmodbus.utils.crc import calculate_crc16
 
 from ha_addon_sunsynk_multi.driver import create_sunsynk
 from ha_addon_sunsynk_multi.options import InverterOptions, Options
-from sunsynk.elinter import ElinterUnit, LoggerBusy
+from sunsynk.elinter import ElinterUnit, LoggerBusy, WriteUnconfirmed
 from sunsynk.elinter_controls import (
     BUILTINS,
     matches,
@@ -28,7 +28,7 @@ from sunsynk.rwsensors import (
     TimeRWSensor,
 )
 from sunsynk.state import InverterState
-from sunsynk.sunsynk import Sunsynk, WriteUnconfirmed
+from sunsynk.sunsynk import Sunsynk
 
 PORT = "elinter://192.168.1.182"
 REPLY = b'{"data":"01 03 0A 00 03 00 01 00 02 00 03 00 04 A8 85"}'
@@ -151,9 +151,9 @@ def rtu(data: bytes) -> bytes:
     return data + calculate_crc16(data)
 
 
-@pytest.mark.parametrize("ack", [True, False])
+@pytest.mark.parametrize("ack", ["ok", "timeout", "wrong register"])
 @pytest.mark.parametrize("applied", [True, False])
-async def test_timer_power(ack: bool, applied: bool) -> None:
+async def test_timer_power(ack: str, applied: bool) -> None:
     """Only a verified readback succeeds, even if FC16 returned a valid ACK."""
     ss = create_sunsynk(
         Options(),
@@ -165,7 +165,11 @@ async def test_timer_power(ack: bool, applied: bool) -> None:
     rating = rtu(bytes.fromhex("01 03 04 c350 0000"))
     previous = rtu(bytes.fromhex("01 03 02 1388"))
     changed = rtu(bytes.fromhex("01 03 02 1387"))
-    echo = rtu(bytes.fromhex("01 10 0103 0001"))
+    replies = {
+        "ok": rtu(bytes.fromhex("01 10 0103 0001")),
+        "timeout": TimeoutError(),
+        "wrong register": rtu(bytes.fromhex("01 10 0104 0001")),
+    }
     with (
         patch.object(
             ElinterUnit,
@@ -174,7 +178,7 @@ async def test_timer_power(ack: bool, applied: bool) -> None:
                 identity,
                 rating,
                 previous,
-                echo if ack else TimeoutError(),
+                replies[ack],
                 identity,
                 changed if applied else previous,
             ],
@@ -183,10 +187,10 @@ async def test_timer_power(ack: bool, applied: bool) -> None:
     ):
         assert isinstance(ss.unit, ElinterUnit)
         if applied:
-            await ss.unit.write_sensor(BUILTINS["prog4_power"], "4999")
+            await ss.write_sensor(BUILTINS["prog4_power"], "4999")
         else:
             with pytest.raises(ModbusProtocolError, match="not confirmed"):
-                await ss.unit.write_sensor(BUILTINS["prog4_power"], "4999")
+                await ss.write_sensor(BUILTINS["prog4_power"], "4999")
         assert post.await_count == 6
         assert post.await_args_list[3].args == (
             rtu(bytes.fromhex("01 10 0103 0001 02 1387")),

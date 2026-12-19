@@ -59,9 +59,6 @@ def create_sunsynk(opt: Options, iopt: InverterOptions) -> Sunsynk:
     """Build a per-inverter ``Sunsynk`` (shared connection when Modbus)."""
     port = iopt.port or opt.debug_device
 
-    conn = None
-    unit: HoldingUnit
-    batch_size = opt.read_sensors_batch_size
     if port.startswith(ELINTER_SCHEME):
         write_serial = ""
         if iopt.elinter_allow_writes is True:
@@ -78,7 +75,7 @@ def create_sunsynk(opt: Options, iopt: InverterOptions) -> Sunsynk:
         names = list(opt.sensors)
         if opt.inverters and opt.inverters[0] is iopt:
             names.extend(opt.sensors_first_inverter)
-        unit = ElinterUnit(
+        logger = ElinterUnit(
             read_attempts=opt.read_attempts,
             write_serial=write_serial,
             named_settings=frozenset(slug(name) for name in names),
@@ -87,7 +84,14 @@ def create_sunsynk(opt: Options, iopt: InverterOptions) -> Sunsynk:
             timeout=opt.timeout,
             message_spacing=opt.read_message_spacing,
         )
-        batch_size = min(batch_size, 20)
+        ss = Sunsynk(
+            unit=logger,
+            port=port,
+            timeout=opt.timeout,
+            read_attempts=opt.read_attempts,
+            read_sensors_batch_size=min(opt.read_sensors_batch_size, 20),
+            allow_gap=opt.read_allow_gap,
+        )
     elif is_solarman_port(port):
         if port in AInverter.solarman_ports:
             _LOG.warning("Reusing a Solarman port is not supported (%s)", port)
@@ -98,19 +102,26 @@ def create_sunsynk(opt: Options, iopt: InverterOptions) -> Sunsynk:
             server_id=iopt.modbus_id,
             timeout=opt.timeout,
         )
+        ss = Sunsynk(
+            unit=unit,
+            port=port,
+            timeout=opt.timeout,
+            read_attempts=opt.read_attempts,
+            read_sensors_batch_size=opt.read_sensors_batch_size,
+            allow_gap=opt.read_allow_gap,
+        )
     else:
         conn = _shared_modbus_connection(opt, port=port)
-        # See Sunsynk.from_url for TmodbusUnit vs HoldingUnit coroutine typing.
-        unit = cast(HoldingUnit, conn.for_unit(iopt.modbus_id))
-    ss = Sunsynk(
-        unit=unit,
-        connection=conn,
-        port=port,
-        timeout=opt.timeout,
-        read_attempts=opt.read_attempts,
-        read_sensors_batch_size=batch_size,
-        allow_gap=opt.read_allow_gap,
-    )
+        ss = Sunsynk(
+            # ponytail: see Sunsynk.from_url — TmodbusUnit vs HoldingUnit Coroutine typing
+            unit=cast(HoldingUnit, conn.for_unit(iopt.modbus_id)),
+            connection=conn,
+            port=port,
+            timeout=opt.timeout,
+            read_attempts=opt.read_attempts,
+            read_sensors_batch_size=opt.read_sensors_batch_size,
+            allow_gap=opt.read_allow_gap,
+        )
 
     _LOG.debug("Sunsynk: %s - inv:%s", ss, iopt)
     return ss

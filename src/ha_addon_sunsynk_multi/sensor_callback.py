@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Self
 
 from sunsynk import WATT, RWSensor, Sensor, ValType
-from sunsynk.sunsynk import WriteUnconfirmed
+from sunsynk.elinter import WriteUnconfirmed
 from sunsynk.utils import pretty_table, table_data
 
 from .a_inverter import AInverter
@@ -91,7 +91,7 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
             await asyncio.sleep(0.1)
             try:
                 await ist.write_sensor(sensor, value)
-                if ist.inv.verified_writer:
+                if ist.elinter:
                     verified.add(sensor)
                     continue
                 await asyncio.sleep(0.05)

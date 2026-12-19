@@ -31,20 +31,12 @@ def _exc_label(err: BaseException) -> str:
     return f"{name}: {text}" if text else name
 
 
-class WriteUnconfirmed(ModbusProtocolError):
-    """The request was sent, but the resulting state is unknown."""
-
-
 @runtime_checkable
 class VerifiedWriter(Protocol):
-    """A transport that validates and confirms complete sensor commands."""
-
-    def can_write(self, sensor: RWSensor) -> bool:
-        """Whether a control is available on this unit."""
-        ...
+    """A unit that handles complete sensor commands."""
 
     async def write_sensor(self, sensor: RWSensor, value: ValType) -> RegType:
-        """Return verified register values, or raise on failure."""
+        """Send the command once and return the verified register values."""
         ...
 
 
@@ -99,11 +91,6 @@ class Sunsynk:
     read_sensors_batch_size: int = 20
     allow_gap: int = 2
     timeouts: int = 0
-
-    @property
-    def verified_writer(self) -> VerifiedWriter | None:
-        """Get the unit's typed writer if it handles its own readback."""
-        return self.unit if isinstance(self.unit, VerifiedWriter) else None
 
     @property
     def retrying_unit(self) -> HoldingUnit:
@@ -180,8 +167,8 @@ class Sunsynk:
         self, sensor: RWSensor, value: ValType, *, msg: str = ""
     ) -> None:
         """Write a sensor."""
-        if writer := self.verified_writer:
-            actual = await writer.write_sensor(sensor, value)
+        if isinstance(self.unit, VerifiedWriter):
+            actual = await self.unit.write_sensor(sensor, value)
             self.state.update(dict(zip(sensor.address, actual, strict=True)))
             return
         regs = sensor.value_to_reg(value, self.state)

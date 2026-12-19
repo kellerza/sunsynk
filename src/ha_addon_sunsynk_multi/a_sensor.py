@@ -113,7 +113,6 @@ class ASensor:
         return True
 
     def _command_callback(self, ist: "AInverter", sensor: RWSensor) -> TopicCallback:
-        writer = ist.inv.verified_writer
         if old_ent := ist.mqtt_dev.components.get(sensor.id):
             if isinstance(old_ent, MQTTRWEntity) and old_ent.on_command is not None:
                 return old_ent.on_command
@@ -122,7 +121,7 @@ class ASensor:
             """On change callback."""
             if sensor.trace:
                 _LOG._log(LOG_TRACE, "Queue update %s=%s", (sensor.id, val))
-            if writer and ist.lifecycle != "running":
+            if ist.elinter and ist.lifecycle != "running":
                 _LOG.warning("Ignoring command for offline inverter: %s", sensor.id)
                 return
             oldq = ist.write_queue.get(sensor)
@@ -136,7 +135,7 @@ class ASensor:
                     oldq,
                     val,
                 )
-            if writer is None:
+            if ist.elinter is None:
                 await self.publish(val)
 
         return on_change
@@ -164,11 +163,11 @@ class ASensor:
             "unit_of_measurement": sensor.unit,
         }
 
-        writer = ist.inv.verified_writer
+        logger = ist.elinter
         if isinstance(sensor, EnumSensor) or (
             isinstance(sensor, RWSensor)
-            and writer is not None
-            and not writer.can_write(sensor)
+            and logger is not None
+            and not logger.can_write(sensor)
         ):
             self.entity = MQTTSensorEntity(
                 **ent,
@@ -188,6 +187,7 @@ class ASensor:
                 self.entity = MQTTSensorEntity(**ent, suggested_display_precision=1)
             return self.entity
 
+        on_command = self._command_callback(ist, sensor)
         ent["entity_category"] = "config"
         ent["icon"] = hass_default_rw_icon(unit=sensor.unit)
 
@@ -199,12 +199,12 @@ class ASensor:
                 max=ist.state.resolve_num(sensor.max, 100),
                 mode=OPT.number_entity_mode,
                 step=abs(sensor.factor)
-                if writer
+                if logger
                 else (0.1 if sensor.factor < 1 else 1),
                 suggested_display_precision=2
-                if writer and abs(sensor.factor) == 0.01
+                if logger and abs(sensor.factor) == 0.01
                 else 1,
-                on_command=self._command_callback(ist, sensor),
+                on_command=on_command,
             )
             return self.entity
 
@@ -212,7 +212,7 @@ class ASensor:
             self.entity = MQTTSwitchEntity(
                 **ent,
                 command_topic=command_topic,
-                on_command=self._command_callback(ist, sensor),
+                on_command=on_command,
             )
             return self.entity
 
@@ -221,7 +221,7 @@ class ASensor:
                 **ent,
                 command_topic=command_topic,
                 options=sensor.available_values(),
-                on_command=self._command_callback(ist, sensor),
+                on_command=on_command,
             )
             return self.entity
 
@@ -231,9 +231,9 @@ class ASensor:
                 **ent,
                 command_topic=command_topic,
                 options=timer_choices(sensor, ist.state, OPT.prog_time_interval)
-                if writer
+                if logger
                 else sensor.available_values(OPT.prog_time_interval, ist.state),
-                on_command=self._command_callback(ist, sensor),
+                on_command=on_command,
             )
             return self.entity
 
@@ -242,7 +242,7 @@ class ASensor:
         self.entity = MQTTTextEntity(
             **ent,
             command_topic=command_topic,
-            on_command=self._command_callback(ist, sensor),
+            on_command=on_command,
         )
         return self.entity
 

@@ -102,6 +102,8 @@ Sensor ids, groups, and custom sensors are listed under [definitions](./definiti
 - `DONGLE_SERIAL_NUMBER` – Required for `solarman-tcp://`. A non-zero value also remaps `tcp://host`
   to Solarman.
 
+- <i-mdi-dev-to class="vp-edge-option-icon" /> `ELINTER_ALLOW_WRITES` – Enable [optional controls](#optional-controls) for this E-Linter logger (default `false`).
+
 - `PORT` – Transport URL or serial path. See [Port](#port).
 
 ### Port
@@ -222,6 +224,8 @@ Use one writer at a time.
 Changes to an active slot or charging current can take effect immediately.
 Check the limits for your installation before changing battery or grid settings.
 The sensor ranges do not account for your battery model or export agreement.
+For example, `battery_shutdown_voltage` inherits a generic maximum of 100 from the number sensor definition.
+Check the permitted range for your equipment before enabling this control.
 
 The driver checks the inverter identity and reads the current setting and any limits it depends on.
 Keep timer start times distinct and in order.
