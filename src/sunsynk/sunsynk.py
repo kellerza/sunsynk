@@ -16,7 +16,7 @@ from modbus_connection import (
 )
 
 from sunsynk.connection import ModbusConnection, open_connection
-from sunsynk.helpers import hex_str, patch_bitmask
+from sunsynk.helpers import RegType, hex_str, patch_bitmask
 from sunsynk.rwsensors import RWSensor
 from sunsynk.sensors import LOG_TRACE, Sensor, ValType
 from sunsynk.state import InverterState, group_sensors, register_map
@@ -29,6 +29,15 @@ def _exc_label(err: BaseException) -> str:
     text = str(err).strip()
     name = type(err).__name__
     return f"{name}: {text}" if text else name
+
+
+@runtime_checkable
+class VerifiedWriter(Protocol):
+    """A unit that handles complete sensor commands."""
+
+    async def write_sensor(self, sensor: RWSensor, value: ValType) -> RegType:
+        """Send the command once and return the verified register values."""
+        ...
 
 
 @runtime_checkable
@@ -158,6 +167,10 @@ class Sunsynk:
         self, sensor: RWSensor, value: ValType, *, msg: str = ""
     ) -> None:
         """Write a sensor."""
+        if isinstance(self.unit, VerifiedWriter):
+            actual = await self.unit.write_sensor(sensor, value)
+            self.state.update(dict(zip(sensor.address, actual, strict=True)))
+            return
         regs = sensor.value_to_reg(value, self.state)
         # if bitmask we should READ the register first!!!
         if sensor.bitmask:

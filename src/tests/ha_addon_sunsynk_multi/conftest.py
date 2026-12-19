@@ -24,6 +24,7 @@ def ist_factory(
     state.history = MagicMock()
 
     mock_inv = MagicMock(spec=Sunsynk)
+    mock_inv.unit = MagicMock()
     mock_inv.connect = AsyncMock()
     mock_inv.timeouts = 0
 

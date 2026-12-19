@@ -4,16 +4,17 @@ import asyncio
 import logging
 import statistics
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 from mqtt_entity import MQTTDevice, MQTTSensorEntity, MQTTSwitchEntity
 
 from sunsynk.connection import ModbusConnection
+from sunsynk.elinter import ElinterUnit
 from sunsynk.helpers import slug
 from sunsynk.identity import Identity, suggested_sensor_definitions
-from sunsynk.rwsensors import RWSensor
+from sunsynk.rwsensors import RWSensor, TimeRWSensor
 from sunsynk.state import InverterState
 from sunsynk.sunsynk import Sensor, Sunsynk, ValType
 from sunsynk.utils import percentile, pretty_table_sensors
@@ -95,6 +96,9 @@ class AInverter:
         """Publish retained lifecycle availability (no-op if MQTT is not connected)."""
         if lifecycle is not None:
             self.lifecycle = lifecycle
+            if lifecycle != "running" and self.write_queue and self.elinter:
+                _LOG.warning("Discarding queued E-Linter controls while offline")
+                self.write_queue.clear()
         if not MQTT.client.is_connected():
             return
         try:
@@ -214,6 +218,21 @@ class AInverter:
             _LOG.fatal("Exception: %s", err)
 
         return False
+
+    @property
+    def elinter(self) -> ElinterUnit | None:
+        """Return the logger for this inverter, if configured."""
+        return self.inv.unit if isinstance(self.inv.unit, ElinterUnit) else None
+
+    def pending_writes(self) -> Iterator[tuple[Sensor, ValType]]:
+        """Process verified commands in arrival order, then resume polling."""
+        if self.elinter:
+            for sensor in list(self.write_queue):
+                if sensor in self.write_queue:
+                    yield sensor, self.write_queue.pop(sensor)
+        else:
+            while self.write_queue:
+                yield self.write_queue.popitem()
 
     async def write_sensor(
         self, sensor: RWSensor, value: ValType, *, msg: str = ""
@@ -343,8 +362,17 @@ class AInverter:
                 if s.visible_on(self):  # type: ignore[arg-type]
                     ids.append(s.opt.sensor.id)
 
+        logger = self.elinter
         for s in self.ss.values():
-            if s.opt.sensor.id not in ids:
+            sensor = s.opt.sensor
+            if logger and isinstance(sensor, TimeRWSensor) and logger.can_write(sensor):
+                # Retry a missing timer selector as soon as its start time arrives.
+                if (
+                    not s.visible_on(self)
+                    or sensor.address[0] not in self.state.registers
+                ):
+                    continue
+            elif sensor.id not in ids:
                 continue
             try:
                 s.entity = s.create_entity(self)  # type: ignore[arg-type]
@@ -375,13 +403,27 @@ class AInverter:
             self.state.track(sen)
             # Retained: HA gets the state as soon as it subscribes after discovery.
             self.ss[sen.id] = ASensor(opt=sopt, retain=True)
+        logger = self.elinter
+        if logger and logger.write_serial:
+            locked = [
+                s.name
+                for s in soptions
+                if isinstance(s, RWSensor)
+                and self.ss[s.id].visible_on(self)
+                and not logger.can_write(s)
+            ]
+            if locked:
+                _LOG.info(
+                    "Read-only E-Linter controls (group only, custom or overridden): %s",
+                    ", ".join(locked),
+                )
 
     def create_stats_entities(self) -> None:
         """Create entities."""
         dev_id = self.mqtt_dev.id
         name = "timeout"
         self.entity_timeout = MQTTSensorEntity(
-            name="RS485 timeout",
+            name="E-Linter timeout" if self.elinter else "RS485 timeout",
             unique_id=f"{dev_id}_{name}",
             unit_of_measurement=" ",
             state_topic=f"{SS_TOPIC}/{self.opt.ha_prefix}/{name}",
