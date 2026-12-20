@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from mqtt_entity.utils import BOOL_OFF, BOOL_ON
 
@@ -184,6 +184,7 @@ class SwitchRWSensor(RWSensor):
 class SystemTimeRWSensor(RWSensor):
     """Read & write time sensor."""
 
+    retain: ClassVar[bool] = False
     year_offset: int = 2000
 
     def __post_init__(self, address0: RegType | int) -> None:

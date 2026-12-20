@@ -373,8 +373,9 @@ class AInverter:
         for sopt in soptions.values():
             sen = sopt.sensor
             self.state.track(sen)
-            # A new subscriber should wait for the next clock reading.
-            self.ss[sen.id] = ASensor(opt=sopt, retain=sen.id != "date_time")
+            self.ss[sen.id] = ASensor(
+                opt=sopt, retain=bool(getattr(sen, "retain", True))
+            )
 
     def create_stats_entities(self) -> None:
         """Create entities."""
