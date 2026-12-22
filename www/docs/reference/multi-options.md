@@ -102,6 +102,8 @@ Sensor ids, groups, and custom sensors are listed under [definitions](./definiti
 - `DONGLE_SERIAL_NUMBER` – Required for `solarman-tcp://`. A non-zero value also remaps `tcp://host`
   to Solarman.
 
+- <i-mdi-dev-to class="vp-edge-option-icon" /> `ELINTER_ALLOW_WRITES` – Enable [optional controls](#optional-controls) for this E-Linter logger (default `false`).
+
 - `PORT` – Transport URL or serial path. See [Port](#port).
 
 ### Port
@@ -113,6 +115,7 @@ Sensor ids, groups, and custom sensors are listed under [definitions](./definiti
 | `udp://host:port`          | Modbus UDP                                          | tmodbus                                                                                                         |
 | `pymodbus-tcp://…`         | Same as `tcp://`                                    | pymodbus backend; prefix any Modbus scheme (see below)                                                          |
 | `pymodbus-serial-udp://…`  | RTU-over-UDP                                        | pymodbus only                                                                                                   |
+| `elinter://192.168.1.182`  | Sunsynk E-Linter logger (local HTTP)                | Local HTTP on port 80. See [E-Linter](#e-linter) below.                                                         |
 | `solarman-tcp://host:8899` | Solarman / Wi-Fi dongle                             | Set `DONGLE_SERIAL_NUMBER`. Prefer a fixed IP                                                                   |
 | `/dev/ttyUSB0`             | Direct USB RS485                                    | tmodbus. If it fails, try [mbusd](../guide/mbusd) ([issue 131](https://github.com/kellerza/sunsynk/issues/131)) |
 | `""`                       | First inverter only                                 | Uses `DEBUG_DEVICE` from the bottom of the config                                                               |
@@ -152,6 +155,94 @@ several clients are not fighting the same link. This is the recommended layout w
 is on one physical bus.
 :::
 
+#### E-Linter <i-mdi-dev-to class="vp-edge-option-icon" /> {#e-linter}
+
+If your Sunsynk logger supports `/fdbg.cgi`, the add-on can read the inverter over your local network.
+You still need MQTT, but you do not need an extra RS485 adapter or DNS changes.
+
+Use the logger's private IPv4 address and the **inverter's** serial number.
+Leave `DONGLE_SERIAL_NUMBER` unset.
+Replace the example address and serial number with your own.
+
+```yaml
+INVERTERS:
+  - SERIAL_NR: "0123456789"
+    HA_PREFIX: SS
+    MODBUS_ID: 1
+    PORT: elinter://192.168.1.182
+```
+
+- Use one inverter per logger and one local reader at a time.
+- Settings appear as read-only sensors by default.
+- This connection uses plain HTTP on port 80. Keep it on a trusted network.
+- Tested over Ethernet with an AEMT-0005-01 and a SYNK-5K-SG04LP1. Wi-Fi is unverified.
+
+The logger can time out or return an invalid reply.
+The add-on limits each group to 20 registers and waits at least 0.4 seconds after a read or 1 second after an error.
+A busy reply triggers a five-second pause.
+`TIMEOUT` and `READ_ATTEMPTS` also apply to the reads that check a control change.
+
+Start with a [slower schedule](./schedules) for the default sensor groups.
+The five-second defaults can keep the logger busy continuously.
+This example worked in simulation.
+Schedules apply to all inverters in the add-on.
+
+```yaml
+SCHEDULES:
+  - { KEY: W, READ_EVERY: 30, REPORT_EVERY: 60, CHANGE_BY: 80 }
+  - { KEY: rw, READ_EVERY: 30, REPORT_EVERY: 60, CHANGE_ANY: true }
+  - { KEY: any_unit, READ_EVERY: 30, REPORT_EVERY: 60 }
+  - { KEY: no_unit, READ_EVERY: 30, REPORT_EVERY: 60, CHANGE_ANY: true }
+```
+
+##### Optional controls
+
+Use the `single-phase` profile with a hybrid inverter (device type `0x003` or `0x103`).
+Set `ELINTER_ALLOW_WRITES: true` only on the inverter you want to control.
+For example, to adjust the power limit for the first timer slot, use the following configuration.
+
+```yaml
+INVERTERS:
+  - SERIAL_NR: "0123456789"
+    HA_PREFIX: SS
+    MODBUS_ID: 1
+    PORT: elinter://192.168.1.182
+    ELINTER_ALLOW_WRITES: true
+SENSORS:
+  - prog1_power
+SENSORS_FIRST_INVERTER: []
+```
+
+Check your existing sensor list before enabling writes.
+Groups can enable timer start times, power limits, state of charge targets and charge sources for all six slots.
+For any other control, include its name in `SENSORS` or, for the first inverter, `SENSORS_FIRST_INVERTER`.
+This includes `grid_charge_battery_current`, export settings, the clock and battery limits.
+Custom and overridden definitions stay read-only.
+
+Restrict MQTT command access and clear old retained commands before enabling controls.
+Use one writer at a time.
+Changes to an active slot or charging current can take effect immediately.
+Check the limits for your installation before changing battery or grid settings.
+The sensor ranges do not account for your battery model or export agreement.
+For example, `battery_shutdown_voltage` inherits a generic maximum of 100 from the number sensor definition.
+Check the permitted range for your equipment before enabling this control.
+
+The driver checks the inverter identity and reads the current setting and any limits it depends on.
+Keep timer start times distinct and in order.
+Timer selectors appear once the logger returns their start times.
+They preserve the existing slot that starts first after midnight.
+If slots share a start time, correct the schedule on the inverter first.
+When moving adjacent slots, make space first and wait for each change to appear in HA.
+The add-on discards pending E-Linter commands when it marks the inverter offline.
+The driver sends each change once and reads it back, even if the acknowledgement is lost.
+If confirmation fails, check the inverter before trying again.
+Removing `ELINTER_ALLOW_WRITES` disables controls and leaves the inverter settings in place.
+When switching between monitoring and control, check dashboards and automations.
+A `sensor` can become a `number`, `switch`, `select` or `text` with a different entity ID.
+
+On the Ethernet setup above, a separate wired Modbus reader confirmed changes to timer power, start time, charge source, state of charge target and grid charge current.
+Other controls have only been tested in simulation.
+
 ## Connection
 
 Global. Change these when a gateway or RS485 link is unreliable.
@@ -168,7 +259,7 @@ Global. Change these when a gateway or RS485 link is unreliable.
   Raising `TIMEOUT` does not add this pause.
 
 - `READ_ATTEMPTS` – Tries per holding-register read (FC03) and write (FC16). Default **3**, max
-  **5**. Worst-case wait per group is `TIMEOUT × READ_ATTEMPTS`.
+  **5**. Allow `TIMEOUT × READ_ATTEMPTS` per group plus any delays between requests.
 
 - `TIMEOUT` – Seconds for connect and each register read/write attempt (default **3**, max **15**).
   Each group is tried `READ_ATTEMPTS` times. Increase on slow links. If timeouts persist, lower

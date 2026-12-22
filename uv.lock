@@ -975,10 +975,12 @@ name = "sunsynk"
 version = "1.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "cattrs" },
     { name = "modbus-connection", extra = ["pymodbus", "tmodbus"] },
     { name = "mqtt-entity", extra = ["options"] },
     { name = "prettytable" },
+    { name = "tmodbus" },
     { name = "whenever" },
 ]
 
@@ -1003,11 +1005,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">3.12,<4" },
     { name = "cattrs", specifier = ">=25,<27" },
     { name = "modbus-connection", extras = ["pymodbus", "tmodbus"], specifier = ">=4.7" },
     { name = "mqtt-entity", extras = ["options"], specifier = ">=1.2.5" },
     { name = "prettytable", specifier = ">=3.17,<4" },
     { name = "pysolarmanv5", marker = "extra == 'solarman'", specifier = "==3.0.6" },
+    { name = "tmodbus", specifier = ">=1.1,<2" },
     { name = "whenever", specifier = ">=0.11,<0.12" },
 ]
 provides-extras = ["solarman"]
