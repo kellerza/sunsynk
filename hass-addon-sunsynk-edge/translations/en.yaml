@@ -50,6 +50,27 @@ configuration:
       How many times to try each holding-register read or write.
 
       Default **3**. Worst-case wait per group is TIMEOUT × READ_ATTEMPTS.
+  WRITE_SPACING:
+    name: Configuration write spacing
+    description: |
+      Base delay before each configuration write. After a failed readback, the delay doubles
+      before the next retry.
+
+      Default **0.1**. Set to **0** to disable.
+  WRITE_READ_DELAY:
+    name: Configuration write/read delay
+    description: |
+      Base delay after a configuration write before reading back its value. After a failed
+      readback, the delay doubles before the next retry.
+
+      Default **0.05**.
+  WRITE_VERIFY_ATTEMPTS:
+    name: Configuration write verification attempts
+    description: |
+      Number of write-and-readback cycles when confirming a configuration change.
+
+      Both configured delays double after each failed readback. Default **3**. A write is only
+      considered successful when the read value matches.
   STALE_INVERTER_AFTER_SECONDS:
     name: Stale inverter after (seconds)
     description: |

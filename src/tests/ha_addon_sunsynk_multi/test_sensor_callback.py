@@ -2,18 +2,123 @@
 
 from collections import defaultdict
 from inspect import iscoroutinefunction
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
 from ha_addon_sunsynk_multi.a_inverter import AInverter
+from ha_addon_sunsynk_multi.options import OPT
 from ha_addon_sunsynk_multi.sensor_callback import SensorRun, build_callback_schedule
 from ha_addon_sunsynk_multi.sensor_options import SOPT, Sensor, SensorOption
 from ha_addon_sunsynk_multi.timer_schedule import Schedule
+from sunsynk.rwsensors import NumberRWSensor
+from sunsynk.state import InverterState
 
 from .conftest import ist_factory
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_write_queue_flushes_in_fifo_order_with_replaced_value() -> None:
+    """Flush writes oldest-first while keeping replacement in the original position."""
+    original_sopts = list(SOPT.items())
+    SOPT.clear()
+    try:
+        ist = ist_factory()
+        first = NumberRWSensor(1, "first")
+        second = NumberRWSensor(2, "second")
+        ist.write_queue[first] = 1
+        ist.write_queue[second] = 2
+        ist.write_queue[first] = 3
+        ist.ss[first.id] = Mock()
+        ist.ss[second.id] = Mock()
+        ist.state = InverterState()
+        ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
+
+        async def read_sensor(*, sensors: list[Sensor], msg: str) -> bool:
+            sensor = sensors[0]
+            ist.state.values[sensor] = 3 if sensor is first else 2
+            return True
+
+        ist.read_sensors = AsyncMock(side_effect=read_sensor)  # type: ignore[method-assign]
+        build_callback_schedule(ist)
+
+        with patch(
+            "ha_addon_sunsynk_multi.sensor_callback.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            await ist.cb.callback(1)
+
+        assert [
+            (args.args[0], args.args[1])
+            for args in ist.write_sensor.await_args_list  # type: ignore[attr-defined]
+        ] == [(first, 3), (second, 2)]
+    finally:
+        SOPT.clear()
+        SOPT.update(original_sopts)
+
+
+@pytest.mark.parametrize(
+    ("read_values", "read_results", "expected_attempts"),
+    [
+        ([1, 7], [True, True], 2),
+        ([1, 2, 3], [True, True, True], 3),
+        ([7, 7], [False, True], 2),
+    ],
+)
+async def test_write_verification_retries_and_respects_config(
+    monkeypatch: pytest.MonkeyPatch,
+    read_values: list[int],
+    read_results: list[bool],
+    expected_attempts: int,
+) -> None:
+    """Retry a configuration write until readback matches, up to the configured limit."""
+    original_sopts = list(SOPT.items())
+    SOPT.clear()
+    try:
+        ist = ist_factory()
+        sensor = NumberRWSensor(1, "setting")
+        ist.write_queue[sensor] = 7
+        ist.ss[sensor.id] = Mock()
+        ist.state = InverterState()
+        ist.state.values[sensor] = read_values[0]
+        ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
+
+        read_attempt = 0
+
+        async def read_sensor(*, sensors: list[Sensor], msg: str) -> bool:
+            nonlocal read_attempt
+            read_ok = read_results[read_attempt]
+            if read_ok:
+                ist.state.values[sensor] = read_values[read_attempt]
+            read_attempt += 1
+            return read_ok
+
+        ist.read_sensors = AsyncMock(side_effect=read_sensor)  # type: ignore[method-assign]
+        monkeypatch.setattr(OPT, "write_spacing", 0.12)
+        monkeypatch.setattr(OPT, "write_read_delay", 0.23)
+        monkeypatch.setattr(OPT, "write_verify_attempts", 3)
+        build_callback_schedule(ist)
+
+        with patch(
+            "ha_addon_sunsynk_multi.sensor_callback.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as sleep:
+            await ist.cb.callback(1)
+
+        assert ist.write_sensor.await_count == expected_attempts  # type: ignore[attr-defined]
+        assert ist.read_sensors.await_count == expected_attempts  # type: ignore[attr-defined]
+        assert sleep.await_args_list == [
+            item
+            for attempt in range(expected_attempts)
+            for item in (
+                call(0.12 * 2**attempt),
+                call(0.23 * 2**attempt),
+            )
+        ]
+    finally:
+        SOPT.clear()
+        SOPT.update(original_sopts)
 
 
 async def test_build_callback_schedule() -> None:
@@ -31,7 +136,7 @@ async def test_build_callback_schedule() -> None:
     dds = Mock()
     dds.side_effect = [read_s, report_s]
 
-    ist.write_queue = {}
+    ist.write_queue.clear()
     ist.index = 0
 
     with patch("ha_addon_sunsynk_multi.sensor_callback.defaultdict", dds):

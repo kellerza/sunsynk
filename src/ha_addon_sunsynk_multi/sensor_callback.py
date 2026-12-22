@@ -12,6 +12,7 @@ from sunsynk.utils import pretty_table, table_data
 from .a_inverter import AInverter
 from .a_sensor import ASensor, SensorOption
 from .near_realtime import NEAR_REALTIME
+from .options import OPT
 from .sensor_options import SOPT
 from .timer_callback import AsyncCallback
 
@@ -85,17 +86,50 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
 
         # Flush pending writes
         while ist.write_queue:
-            sensor, value = ist.write_queue.popitem()
+            sensor, value = ist.write_queue.popitem(last=False)
             if not isinstance(sensor, RWSensor):
                 continue
-            await asyncio.sleep(0.1)
-            try:
-                await ist.write_sensor(sensor, value)
-                await asyncio.sleep(0.05)
-                await ist.read_sensors(sensors=[sensor], msg=sensor.name)
-                sensors_to_publish.add(ist.ss[sensor.id])
-            except Exception as err:
-                _LOG.error("Failed to write %s=%s: %s", sensor.id, value, err)
+            for attempt in range(1, OPT.write_verify_attempts + 1):
+                delay_multiplier = 2 ** (attempt - 1)
+                await asyncio.sleep(OPT.write_spacing * delay_multiplier)
+                try:
+                    expected_value = sensor.reg_to_value(
+                        sensor.value_to_reg(value, ist.state)
+                    )
+                    await ist.write_sensor(sensor, value)
+                    await asyncio.sleep(OPT.write_read_delay * delay_multiplier)
+                    read_ok = await ist.read_sensors(sensors=[sensor], msg=sensor.name)
+                except Exception as err:
+                    _LOG.error("Failed to write %s=%s: %s", sensor.id, value, err)
+                    break
+
+                actual_value = ist.state[sensor]
+                if read_ok and actual_value == expected_value:
+                    sensors_to_publish.add(ist.ss[sensor.id])
+                    break
+
+                reason = "read failed" if not read_ok else "read value mismatch"
+                if attempt < OPT.write_verify_attempts:
+                    _LOG.warning(
+                        "Could not verify write for %s: requested %s, read %s "
+                        "(%s, attempt %s/%s); retrying",
+                        sensor.id,
+                        expected_value,
+                        actual_value,
+                        reason,
+                        attempt,
+                        OPT.write_verify_attempts,
+                    )
+                else:
+                    _LOG.error(
+                        "Write verification failed for %s: requested %s, read %s "
+                        "(%s) after %s attempts",
+                        sensor.id,
+                        expected_value,
+                        actual_value,
+                        reason,
+                        OPT.write_verify_attempts,
+                    )
 
         # add all read items
         for sec, srun in ist.sched.read.items():
