@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
 
-from mqtt_entity import MQTTDevice, MQTTSensorEntity, MQTTSwitchEntity
+from mqtt_entity import MQTTDevice, MQTTNumberEntity, MQTTSensorEntity, MQTTSwitchEntity
 
 from sunsynk.connection import ModbusConnection
 from sunsynk.helpers import slug
@@ -57,6 +57,7 @@ class AInverter:
     )
     """MQTT Device for the inverter."""
 
+    _limits_changed: bool = field(default=False, init=False)
     read_errors: int = field(default=0, init=False)
 
     lifecycle: AInverterLifecycle = field(default="starting", init=False)
@@ -250,6 +251,10 @@ class AInverter:
 
     async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
         """Publish state to HASSH."""
+        # HA rejects values outside the last advertised range.
+        if self._limits_changed:
+            await MQTT.publish_discovery_info()
+            self._limits_changed = False
         for state, value in states.items():
             # Entity was never created, don't publish state
             if not state.entity:
@@ -347,7 +352,13 @@ class AInverter:
             if s.opt.sensor.id not in ids:
                 continue
             try:
+                old = s.entity
                 s.entity = s.create_entity(self)  # type: ignore[arg-type]
+                if isinstance(s.entity, MQTTNumberEntity) and (
+                    not isinstance(old, MQTTNumberEntity)
+                    or (old.min, old.max) != (s.entity.min, s.entity.max)
+                ):
+                    self._limits_changed = True
                 self.mqtt_dev.components[s.opt.sensor.id] = s.entity
             except Exception as err:
                 _LOG.error("Could not create MQTT entity for %s: %s", s, err)
