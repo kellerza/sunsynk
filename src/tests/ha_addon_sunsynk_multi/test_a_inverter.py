@@ -1,5 +1,6 @@
 """Tests for ha_addon_sunsynk_multi.a_inverter."""
 
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -7,13 +8,19 @@ import pytest
 from modbus_connection import ModbusTimeoutError
 
 from ha_addon_sunsynk_multi.a_inverter import AInverter
-from ha_addon_sunsynk_multi.a_sensor import MQTT
+from ha_addon_sunsynk_multi.a_sensor import MQTT, ASensor
 from ha_addon_sunsynk_multi.options import OPT, InverterOptions
-from ha_addon_sunsynk_multi.sensor_options import DEFS, import_definitions
+from ha_addon_sunsynk_multi.sensor_options import (
+    DEFS,
+    SensorOption,
+    import_definitions,
+)
 from sunsynk.definitions.single_phase import SENSORS
 from sunsynk.identity import Identity
 from sunsynk.state import InverterState
 from sunsynk.sunsynk import Sunsynk
+
+from .conftest import NOSCHEDULE
 
 # Avoid lifecycle MQTT publish calling wait_connected() (no broker in unit tests).
 P_MOCK_MQTT_PUBLISH_AVAILABILITY = patch(
@@ -309,3 +316,35 @@ async def test_read_identity_retries_dropped_reply(state: InverterState) -> None
 
     assert unit.read_holding_registers.await_count == 2
     assert identity.serial == "2303218594"
+
+
+async def test_prog_capacity_limit_before_state(state: InverterState) -> None:
+    """HA rejects a new target if it still has the old Low Batt minimum."""
+    import_definitions()
+    opt = InverterOptions(modbus_id=1, ha_prefix="test", serial_nr="888")
+    ist = _ist(opt, MagicMock(), state=state)
+    prog = SENSORS.all["prog2_capacity"]
+    target = ASensor(SensorOption(prog, NOSCHEDULE, visible=True), retain=True)
+    ist.ss[prog.id] = target
+    state.track(SENSORS.all["battery_low_capacity"], prog)
+
+    with (
+        patch.object(MQTT, "devs", []),
+        patch.object(MQTT, "_last_discovery", {}),
+        patch.object(MQTT, "clean_entities", 0),
+        patch.object(MQTT, "topic_subscribe"),
+        patch.object(MQTT, "publish") as publish,
+    ):
+        state.update({219: 15, 269: 15})
+        ist.hass_create_discovery_info()
+        await ist.publish_sensors(states={target: 15})
+        publish.reset_mock()
+
+        state.update({219: 12, 269: 12})
+        ist.hass_create_discovery_info()
+        ist.mqtt_dev.flag_discovery()
+        await ist.publish_sensors(states={target: 12})
+        first = publish.await_args_list[0]
+        assert first.args[0].endswith("/config")
+        assert json.loads(first.args[1])["cmps"][prog.id]["min"] == 12
+        assert publish.await_args_list[-1].args == ("SS/test/prog2_capacity", "12")
