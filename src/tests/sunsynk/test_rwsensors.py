@@ -139,6 +139,25 @@ def test_number_rw2(state: InverterState) -> None:
     assert s2.value_to_reg(-70, state) == (0xFFBA,)
 
 
+@pytest.mark.parametrize("factor", [0.01, 0.1, -0.1, 1, -1])
+def test_number_rw_same_value(factor: float, state: InverterState) -> None:
+    """Writing the value that was read should not change the register."""
+    s = NumberRWSensor(1, "s1", factor=factor, min=-1000, max=1000)
+    regs = [(r,) for r in range(1001)]
+    if factor < 0:
+        regs += [(0x10000 - r,) for r in range(1, 1001)]
+    assert [s.value_to_reg(s.reg_to_value(r), state) for r in regs] == regs
+
+
+def test_number_rw_fraction(state: InverterState) -> None:
+    """Values that are not exact in floating point."""
+    s = NumberRWSensor(121, "Generator Max Operating Time", "Hours", 0.1)
+    assert s.value_to_reg("2.3", state) == (23,)
+    # the min/max still apply
+    s.max = 2.3
+    assert s.value_to_reg("2.4", state) == (23,)
+
+
 def test_select_rw(caplog: pytest.LogCaptureFixture, state: InverterState) -> None:
     """Tests."""
     s = SelectRWSensor(1, "", options={1: "one", 2: "two"})

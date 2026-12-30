@@ -80,7 +80,8 @@ class NumberRWSensor(RWSensor):
         fval = float(value)  # type:ignore[arg-type]
         minv = state.resolve_num(self.min, 0)
         maxv = state.resolve_num(self.max, 100)
-        val = int(max(minv, min(maxv, fval)) / abs(self.factor))
+        # round, 2.3 / 0.1 = 22.999999999999996
+        val = round(max(minv, min(maxv, fval)) / abs(self.factor))
         return self.reg(
             *pack_value(val, bits=len(self.address) * 16, signed=self.factor < 0)
         )
