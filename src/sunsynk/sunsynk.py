@@ -201,16 +201,30 @@ class Sunsynk:
                         raise OSError(f"Failed to write register {addr}")
 
                 await asyncio.sleep(WRITE_READ_DELAY * delay_multiplier)
-                readback = await self.read_holding_registers(
-                    sensor.address[0], len(sensor.address)
-                )
-                if len(readback) != len(sensor.address):
-                    raise OSError(
-                        f"Response length mismatch reading {len(sensor.address)} "
-                        f"registers from {sensor.address[0]}: got {len(readback)}"
-                    )
+                readback_map: dict[int, int] = {}
+                for group in group_sensors(
+                    [sensor],
+                    allow_gap=self.allow_gap,
+                    max_group_size=self.read_sensors_batch_size,
+                ):
+                    start = group[0]
+                    length = group[-1] - start + 1
+                    readback = await self.read_holding_registers(start, length)
+                    if len(readback) != length:
+                        raise OSError(
+                            f"Response length mismatch reading {length} "
+                            f"registers from {start}: got {len(readback)}"
+                        )
+                    readback_map.update(register_map(start, readback))
 
-                actual_value = sensor.reg_to_value(tuple(readback))
+                if any(addr not in readback_map for addr in sensor.address):
+                    raise OSError(
+                        f"Missing readback registers for sensor {sensor.id}: "
+                        f"{sensor.address}"
+                    )
+                readback = tuple(readback_map[addr] for addr in sensor.address)
+
+                actual_value = sensor.reg_to_value(readback)
                 if actual_value == expected_value:
                     self.state.update(dict(zip(sensor.address, readback, strict=True)))
                     return

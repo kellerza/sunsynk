@@ -170,6 +170,35 @@ async def test_ss_write_sensor_refreshes_bitmask_before_retry(
     ]
 
 
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_maps_readback_to_sensor_addresses(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """Readback gaps must not be mapped to the next sensor address."""
+    ss = _ss()
+    ss.state = state
+    sensor = NumberRWSensor((1, 3), "pair", max=65538)
+    state.track(sensor)
+    rhr.return_value = [2, 0xFFFF, 1]
+    wreg.return_value = True
+
+    await ss.write_sensor(sensor, 65538)
+
+    rhr.assert_awaited_once_with(1, 3)
+    wreg.assert_has_awaits(
+        [
+            call(address=1, value=2),
+            call(address=3, value=1),
+        ]
+    )
+    assert state.registers == {1: 2, 3: 1}
+
+
 @patch("sunsynk.Sunsynk.read_holding_registers")
 @patch("sunsynk.Sunsynk.write_register")
 async def test_ss_write_sensor_bm(
