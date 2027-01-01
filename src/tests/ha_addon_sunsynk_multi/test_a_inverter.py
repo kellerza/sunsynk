@@ -348,3 +348,44 @@ async def test_prog_capacity_limit_before_state(state: InverterState) -> None:
         assert first.args[0].endswith("/config")
         assert json.loads(first.args[1])["cmps"][prog.id]["min"] == 12
         assert publish.await_args_list[-1].args == ("SS/test/prog2_capacity", "12")
+
+
+async def test_programme_options_before_state(state: InverterState) -> None:
+    """Moving Prog 5 must advertise the new Prog 4 range before the time report."""
+    import_definitions()
+    opt = InverterOptions(modbus_id=1, ha_prefix="test", serial_nr="888")
+    ist = _ist(opt, MagicMock(), state=state)
+    prog3, prog4, prog5, prog6 = (SENSORS.all[f"prog{i}_time"] for i in range(3, 7))
+    state.track(prog3, prog4, prog5, prog6)
+    for prog in (prog4, prog5):
+        ist.ss[prog.id] = ASensor(
+            SensorOption(prog, NOSCHEDULE, visible=True), retain=True
+        )
+    target = ist.ss[prog5.id]
+    with (
+        patch.object(MQTT, "devs", []),
+        patch.object(MQTT, "_last_discovery", {}),
+        patch.object(MQTT, "clean_entities", 0),
+        patch.object(MQTT, "topic_subscribe"),
+        patch.object(MQTT, "publish") as publish,
+    ):
+        state.update({252: 1300, 253: 1430, 254: 1700, 255: 2330})
+        ist.hass_create_discovery_info()
+        await ist.publish_sensors(states={target: "17:00"})
+        for raw, reported in ((2300, "23:00"), (1700, "17:00")):
+            publish.reset_mock()
+            state.update({254: raw})
+            ist.hass_create_discovery_info()
+            ist.mqtt_dev.flag_discovery()
+            await ist.publish_sensors(states={target: reported})
+            first = publish.await_args_list[0]
+            assert first.args[0].endswith("/config")
+            options = json.loads(first.args[1])["cmps"][prog4.id]["ops"]
+            assert ("22:45" in options) == (raw == 2300)
+            assert publish.await_args_list[-1].args == ("SS/test/prog5_time", reported)
+
+        # Rebuilding the same choices should not trigger another discovery publish.
+        ist.hass_create_discovery_info()
+        with patch.object(MQTT, "publish_discovery_info") as discover:
+            await ist.publish_sensors(states={target: "17:00"})
+            discover.assert_not_awaited()

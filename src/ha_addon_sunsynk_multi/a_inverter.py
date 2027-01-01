@@ -8,7 +8,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
 
-from mqtt_entity import MQTTDevice, MQTTNumberEntity, MQTTSensorEntity, MQTTSwitchEntity
+from mqtt_entity import (
+    MQTTDevice,
+    MQTTNumberEntity,
+    MQTTSelectEntity,
+    MQTTSensorEntity,
+    MQTTSwitchEntity,
+)
 
 from sunsynk.connection import ModbusConnection
 from sunsynk.helpers import slug
@@ -251,7 +257,7 @@ class AInverter:
 
     async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
         """Publish state to HASSH."""
-        # HA rejects values outside the last advertised range.
+        # HA validates numbers and select options against the last discovery message.
         if self._limits_changed:
             await MQTT.publish_discovery_info()
             self._limits_changed = False
@@ -357,6 +363,11 @@ class AInverter:
                 if isinstance(s.entity, MQTTNumberEntity) and (
                     not isinstance(old, MQTTNumberEntity)
                     or (old.min, old.max) != (s.entity.min, s.entity.max)
+                ):
+                    self._limits_changed = True
+                if isinstance(s.entity, MQTTSelectEntity) and (
+                    not isinstance(old, MQTTSelectEntity)
+                    or old.options != s.entity.options
                 ):
                     self._limits_changed = True
                 self.mqtt_dev.components[s.opt.sensor.id] = s.entity
