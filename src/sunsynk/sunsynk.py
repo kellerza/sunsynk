@@ -163,18 +163,10 @@ class Sunsynk:
     ) -> None:
         """Write and verify a sensor."""
         regs = sensor.value_to_reg(value, self.state)
-        # if bitmask we should READ the register first!!!
         if sensor.bitmask:
             _LOG.debug("0 - %s", regs)
             regs = sensor.reg(*regs, msg=f"while setting value = {value}")
             _LOG.debug("1 - %s", regs)
-            val1 = regs[0]
-            r_r = await self.read_holding_registers(sensor.address[0], 1)
-            _LOG.debug("r_r - %s", r_r)
-            val0 = r_r[0]
-            regs0 = patch_bitmask(val0, val1, sensor.bitmask)
-            regs = (regs0, *regs[1:])
-            msg = f"[Register {val0}-->{val1}]"
 
         if sensor.trace:
             _LOG._log(
@@ -189,10 +181,23 @@ class Sunsynk:
             delay_multiplier = 2 ** (attempt - 1)
             await asyncio.sleep(WRITE_SPACING * delay_multiplier)
             try:
+                attempt_regs = regs
+                if sensor.bitmask:
+                    current = (
+                        await self.read_holding_registers(sensor.address[0], 1)
+                    )[0]
+                    attempt_regs = (
+                        patch_bitmask(current, regs[0], sensor.bitmask),
+                        *regs[1:],
+                    )
+                    msg = f"[Register {current}-->{attempt_regs[0]}]"
+
                 for idx, addr in enumerate(sensor.address):
                     if idx:
                         await asyncio.sleep(0.05)
-                    if not await self.write_register(address=addr, value=regs[idx]):
+                    if not await self.write_register(
+                        address=addr, value=attempt_regs[idx]
+                    ):
                         raise OSError(f"Failed to write register {addr}")
 
                 await asyncio.sleep(WRITE_READ_DELAY * delay_multiplier)

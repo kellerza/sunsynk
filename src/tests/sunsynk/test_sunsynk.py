@@ -133,6 +133,43 @@ async def test_ss_write_sensor_retries_verification(
     ]
 
 
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_refreshes_bitmask_before_retry(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """A retry must preserve unrelated bits changed by another controller."""
+    ss = _ss()
+    ss.state = state
+    sensor = NumberRWSensor((279,), "prog6 charge", bitmask=0x03)
+    state.track(sensor)
+
+    register = 0
+
+    async def write_register(*, address: int, value: int) -> bool:
+        nonlocal register
+        if wreg.await_count == 1:
+            register = 0x80
+            return False
+        register = value
+        return True
+
+    rhr.side_effect = [[0x40], [0x80], [0x81]]
+    wreg.side_effect = write_register
+
+    await ss.write_sensor(sensor, 1)
+
+    assert register == 0x81
+    assert wreg.await_args_list == [
+        call(address=279, value=0x41),
+        call(address=279, value=0x81),
+    ]
+
+
 @patch("sunsynk.Sunsynk.read_holding_registers")
 @patch("sunsynk.Sunsynk.write_register")
 async def test_ss_write_sensor_bm(
