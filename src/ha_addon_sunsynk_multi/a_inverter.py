@@ -4,6 +4,7 @@ import asyncio
 import logging
 import statistics
 import time
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -66,8 +67,10 @@ class AInverter:
     _stale_quiet_until: float = 0
     _stale_enter_at: float = 0
 
-    write_queue: dict[Sensor, str | int | float | bool] = field(default_factory=dict)
-    """Write queue for RWSensors."""
+    write_queue: OrderedDict[Sensor, str | int | float | bool] = field(
+        default_factory=OrderedDict
+    )
+    """FIFO write queue for RWSensors; updates preserve a sensor's queue position."""
 
     # Reporting stats
     entity_timeout: MQTTSensorEntity = field(init=False)
@@ -249,12 +252,16 @@ class AInverter:
             return False
         return True
 
-    async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
-        """Publish state to HASSH."""
-        # HA rejects values outside the last advertised range.
+    async def publish_discovery_if_limits_changed(self) -> None:
+        """Publish discovery immediately when a number min/max changed."""
         if self._limits_changed:
             await MQTT.publish_discovery_info()
             self._limits_changed = False
+
+    async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
+        """Publish state to HASSH."""
+        # HA rejects values outside the last advertised range.
+        await self.publish_discovery_if_limits_changed()
         for state, value in states.items():
             # Entity was never created, don't publish state
             if not state.entity:

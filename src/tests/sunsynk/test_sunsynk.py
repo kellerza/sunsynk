@@ -9,7 +9,7 @@ import pytest
 from modbus_connection import ModbusProtocolError
 
 from sunsynk import Sunsynk
-from sunsynk.rwsensors import NumberRWSensor
+from sunsynk.rwsensors import NumberRWSensor, SystemTimeRWSensor
 from sunsynk.sensors import Sensor
 from sunsynk.state import InverterState
 
@@ -55,6 +55,7 @@ async def test_ss_write_sensor(
 
     assert sen.value_to_reg(44, state) == (44,)
 
+    rhr.side_effect = [[44], [1], [3], [1], [1]]
     await ss.write_sensor(sen, 44)
     assert state.registers == {1: 44}
 
@@ -64,7 +65,6 @@ async def test_ss_write_sensor(
     # test a sensor with a bitmask
     sen = NumberRWSensor((1,), "s2", min=1, max=10, bitmask=0x3)
     state.track(sen)
-    rhr.return_value = (1,)
 
     await ss.write_sensor(sen, 3)
     assert state.registers == {1: 3}
@@ -74,9 +74,10 @@ async def test_ss_write_sensor(
     assert "outside" in caplog.text
 
 
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
 @patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
 async def test_ss_write_sensor_raises_on_failed_write(
-    wreg: AsyncMock, state: InverterState
+    wreg: AsyncMock, sleep: AsyncMock, state: InverterState
 ) -> None:
     """Failed write_register must not update the register cache (#692)."""
     ss = _ss()
@@ -85,11 +86,148 @@ async def test_ss_write_sensor_raises_on_failed_write(
     state.track(sen)
     wreg.return_value = False
 
-    with pytest.raises(OSError, match="Failed to write register 1"):
+    with pytest.raises(OSError, match="Failed to verify write"):
         await ss.write_sensor(sen, 44)
 
     assert state.registers == {}
-    wreg.assert_awaited_once_with(address=1, value=44)
+    assert wreg.await_count == 5
+    wreg.assert_awaited_with(address=1, value=44)
+    assert sleep.await_args_list == [
+        call(0.1),
+        call(0.2),
+        call(0.4),
+        call(0.8),
+        call(1.6),
+    ]
+
+
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_retries_verification(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """Retry write/readback verification with fixed exponential backoff."""
+    ss = _ss()
+    ss.state = state
+    sensor = NumberRWSensor((1,), "setting")
+    state.track(sensor)
+    rhr.return_value = [0]
+    wreg.return_value = True
+
+    with pytest.raises(OSError, match="Failed to verify write"):
+        await ss.write_sensor(sensor, 7)
+
+    assert wreg.await_count == 5
+    assert rhr.await_count == 5
+    assert sleep.await_args_list == [
+        item
+        for attempt in range(5)
+        for item in (
+            call(0.1 * 2**attempt),
+            call(0.1 * 2**attempt),
+        )
+    ]
+
+
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_refreshes_bitmask_before_retry(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """A retry must preserve unrelated bits changed by another controller."""
+    ss = _ss()
+    ss.state = state
+    sensor = NumberRWSensor((279,), "prog6 charge", bitmask=0x03)
+    state.track(sensor)
+
+    register = 0
+
+    async def write_register(*, address: int, value: int) -> bool:
+        nonlocal register
+        if wreg.await_count == 1:
+            register = 0x80
+            return False
+        register = value
+        return True
+
+    rhr.side_effect = [[0x40], [0x80], [0x81]]
+    wreg.side_effect = write_register
+
+    await ss.write_sensor(sensor, 1)
+
+    assert register == 0x81
+    assert wreg.await_args_list == [
+        call(address=279, value=0x41),
+        call(address=279, value=0x81),
+    ]
+
+
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_maps_readback_to_sensor_addresses(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """Readback gaps must not be mapped to the next sensor address."""
+    ss = _ss()
+    ss.state = state
+    sensor = NumberRWSensor((1, 3), "pair", max=65538)
+    state.track(sensor)
+    rhr.return_value = [2, 0xFFFF, 1]
+    wreg.return_value = True
+
+    await ss.write_sensor(sensor, 65538)
+
+    rhr.assert_awaited_once_with(1, 3)
+    wreg.assert_has_awaits(
+        [
+            call(address=1, value=2),
+            call(address=3, value=1),
+        ]
+    )
+    assert state.registers == {1: 2, 3: 1}
+
+
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_skips_verification_for_clock(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """Clock writes update the cache without readback verification."""
+    ss = _ss()
+    ss.state = state
+    sensor = SystemTimeRWSensor((22, 23, 24), "Date time")
+    state.track(sensor)
+    rhr.return_value = [0x1901, 0x0100, 0x0001]
+    wreg.return_value = True
+
+    await ss.write_sensor(sensor, "2025-01-01 00:00:00")
+
+    wreg.assert_has_awaits(
+        [
+            call(address=22, value=0x1901),
+            call(address=23, value=0x0100),
+            call(address=24, value=0x0000),
+        ]
+    )
+    assert wreg.await_count == 3
+    rhr.assert_not_awaited()
+    assert state.registers == {22: 0x1901, 23: 0x0100, 24: 0}
 
 
 @patch("sunsynk.Sunsynk.read_holding_registers")
@@ -112,7 +250,7 @@ async def test_ss_write_sensor_bm(
     assert sen.value_to_reg(0x10, state) == (0x10,)
     assert "outside" not in caplog.text
 
-    rhr.return_value = [0xF8]  # write will perform a read!
+    rhr.side_effect = [[0xF8], [0xF8], [0xF8], [0xE8]]
     await ss.write_sensor(sen, 0x10)
     assert "outside" not in caplog.text
     assert state.registers == {1: 0xF8}

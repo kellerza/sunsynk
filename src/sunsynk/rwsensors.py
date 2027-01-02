@@ -28,6 +28,9 @@ _LOG = logging.getLogger(__name__)
 class RWSensor(Sensor):
     """Read & write sensor."""
 
+    skip_verify: bool = False
+    """Whether to skip readback verification after writing."""
+
     def reg(self, *regs: int, msg: str = "") -> RegType:
         """Check the registers are within the bitmask."""
         if self.bitmask and regs[0] != (regs[0] & self.bitmask):
@@ -186,6 +189,7 @@ class SystemTimeRWSensor(RWSensor):
     """Read & write time sensor."""
 
     retain: ClassVar[bool] = False
+    skip_verify: bool = True
     year_offset: int = 2000
 
     def __post_init__(self, address0: RegType | int) -> None:
