@@ -244,7 +244,11 @@ class SystemTimeRWSensor(RWSensor):
         expected_time = datetime.strptime(expected, clock_format)
         actual_time = datetime.strptime(actual, clock_format)
         elapsed = timedelta(seconds=elapsed_seconds)
-        return timedelta() <= actual_time - expected_time <= elapsed + self.clock_readback_tolerance
+        return (
+            timedelta()
+            <= actual_time - expected_time
+            <= elapsed + self.clock_readback_tolerance
+        )
 
 
 @dataclass(slots=True, eq=False)

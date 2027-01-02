@@ -231,9 +231,7 @@ class Sunsynk:
             *regs[1:],
         )
 
-    async def _write_registers(
-        self, sensor: RWSensor, regs: tuple[int, ...]
-    ) -> None:
+    async def _write_registers(self, sensor: RWSensor, regs: tuple[int, ...]) -> None:
         for idx, addr in enumerate(sensor.address):
             if idx:
                 await asyncio.sleep(0.05)
