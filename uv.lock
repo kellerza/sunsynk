@@ -980,7 +980,6 @@ dependencies = [
     { name = "modbus-connection", extra = ["pymodbus", "tmodbus"] },
     { name = "mqtt-entity", extra = ["options"] },
     { name = "prettytable" },
-    { name = "tmodbus" },
     { name = "whenever" },
 ]
 
@@ -1011,7 +1010,6 @@ requires-dist = [
     { name = "mqtt-entity", extras = ["options"], specifier = ">=1.2.5" },
     { name = "prettytable", specifier = ">=3.17,<4" },
     { name = "pysolarmanv5", marker = "extra == 'solarman'", specifier = "==3.0.6" },
-    { name = "tmodbus", specifier = ">=1.1,<2" },
     { name = "whenever", specifier = ">=0.11,<0.12" },
 ]
 provides-extras = ["solarman"]
