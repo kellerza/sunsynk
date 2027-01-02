@@ -309,3 +309,50 @@ def test_sensor_hash() -> None:
     m = SelectRWSensor((0, 1), "switch")
     ss = {s, m}
     assert len(ss) == 2
+
+
+def test_select_rw_multi_register(
+    caplog: pytest.LogCaptureFixture, state: InverterState
+) -> None:
+    """Test multi-register SelectRWSensor read/write and deduplicated options."""
+    s = SelectRWSensor(
+        (111, 98),
+        "Battery Type",
+        options={
+            (0, 0): "Use Battery Voltage",
+            (1, 0): "Use Battery %",
+            (1, 1): "Lithium (Use BMS)",
+            (2, 0): "No Battery",
+            (0, 1): "Lithium (Use BMS)",
+            (2, 1): "No Battery",
+        },
+    )
+
+    assert s.available_values() == [
+        "Use Battery Voltage",
+        "Use Battery %",
+        "Lithium (Use BMS)",
+        "No Battery",
+    ]
+
+    state.track(s)
+    state.update({111: 2, 98: 0})
+    assert state[s] == "No Battery"
+
+    assert s.value_to_reg("Lithium (Use BMS)", state) == (1, 1)
+    assert s.value_to_reg("Use Battery %", state) == (1, 0)
+    assert s.value_to_reg("Use Battery Voltage", state) == (0, 0)
+    assert s.value_to_reg("No Battery", state) == (2, 0)
+
+    # Read-only fallback combinations decode without warnings
+    state.update({111: 0, 98: 1})
+    assert state[s] == "Lithium (Use BMS)"
+    state.update({111: 2, 98: 1})
+    assert state[s] == "No Battery"
+    assert "Unknown register value" not in caplog.text
+
+    assert s.reg_to_value((9, 9)) is None
+    assert "Unknown register value (9, 9)" in caplog.records[-1].message
+
+    with pytest.raises(ValueError, match="2-tuple register keys"):
+        SelectRWSensor((111, 98), "Bad", options={0: "bad"})

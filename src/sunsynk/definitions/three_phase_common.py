@@ -236,9 +236,20 @@ SENSORS += (
     NumberRWSensor(124, "Generator Charge Start Battery SOC", "%"),
     SwitchRWSensor(129, "Generator Charge enabled"),
     SelectRWSensor(
-        111,
+        # Reg 111 = Battery Operate Mode (0: Voltage, 1: Capacity/SOC, 2: No Battery)
+        # Reg 98 = Control Mode (0: Lead-Battery, 1: Lithium). Switching to No Battery
+        # resets reg 98 to 0 on firmware, so write 111 then 98 (#710).
+        (111, 98),
         "Battery Type",
-        options={0: "Use Battery Voltage", 1: "Lithium (Use BMS)", 2: "No Battery"},
+        options={
+            (0, 0): "Use Battery Voltage",
+            (1, 0): "Use Battery %",
+            (1, 1): "Lithium (Use BMS)",
+            (2, 0): "No Battery",
+            # Read-only fallbacks for firmwares that keep reg 98=1 across mode changes
+            (0, 1): "Lithium (Use BMS)",
+            (2, 1): "No Battery",
+        },
     ),
     SelectRWSensor(
         # according to docs, 0 is enabled for this one, but reported to be wrong:

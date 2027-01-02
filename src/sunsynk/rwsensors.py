@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
@@ -91,26 +92,33 @@ class NumberRWSensor(RWSensor):
 class SelectRWSensor(RWSensor):
     """Sensor with a set of options to select from."""
 
-    options: dict[int, str] = field(default_factory=dict)
-    # switch: tuple[int, int] | None = None
+    options: (
+        Mapping[int, str] | Mapping[tuple[int, int], str] | Mapping[RegType, str]
+    ) = field(default_factory=dict)
 
-    # def __post_init__(self) -> None:
-    #     """Ensure correct parameters."""
-    #     if self.switch:
-    #         assert not self.options
-    #         assert len(self.switch) == 2
-    #         self.options = {self.switch[0]: "OFF", self.switch[1]: "ON"}
+    def __post_init__(self, address0: RegType | int) -> None:
+        """Ensure option keys match register count."""
+        super(SelectRWSensor, self).__post_init__(address0)
+        if len(self.address) > 1:
+            for key in self.options:
+                if not isinstance(key, tuple) or len(key) != len(self.address):
+                    raise ValueError(
+                        f"{self.name}: multi-register SelectRWSensor options must use "
+                        f"{len(self.address)}-tuple register keys, got {key!r}"
+                    )
 
     def available_values(self) -> list[str]:
         """Get the available values for this sensor."""
-        return list(self.options.values())
+        return list(dict.fromkeys(self.options.values()))
 
     def value_to_reg(self, value: ValType, state: InverterState) -> RegType:
         """Get the reg value from a display value, or the current reg value if out of range."""
         value = str(value)
-        regs = [r for r, v in self.options.items() if v == value]
-        if regs:
-            return self.reg(regs[0])
+        for reg_key, opt_val in self.options.items():
+            if opt_val == value:
+                if isinstance(reg_key, tuple):
+                    return self.reg(*reg_key)
+                return self.reg(reg_key)
         _LOG.warning("Unknown %s", value)
         current = state.get(self, "")
         return self.value_to_reg(current, state)
@@ -118,10 +126,12 @@ class SelectRWSensor(RWSensor):
     def reg_to_value(self, regs: RegType) -> ValType:
         """Decode the register."""
         regsm = self.masked(regs)
-        res = self.options.get(regsm[0])
-        if res is None:
-            _LOG.warning("%s: Unknown register value %s", self.id, regsm[0])
-        return res
+        key: int | RegType = regsm if len(self.address) > 1 else regsm[0]
+        for reg_key, opt_val in self.options.items():
+            if reg_key == key:
+                return opt_val
+        _LOG.warning("%s: Unknown register value %s", self.id, key)
+        return None
 
 
 @dataclass(slots=True, eq=False)
