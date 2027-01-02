@@ -112,29 +112,37 @@ class ASensor:
             return False
         return True
 
-    def _command_callback(self, ist: "AInverter", sensor: RWSensor) -> TopicCallback:
+    def _on_change_factory(self, ist: "AInverter", sensor: RWSensor) -> TopicCallback:
+        """Create the callback that queues a write from an MQTT command."""
         if old_ent := ist.mqtt_dev.components.get(sensor.id):
             if isinstance(old_ent, MQTTRWEntity) and old_ent.on_command is not None:
                 return old_ent.on_command
 
         async def on_change(val: float | str | bool, _: str) -> None:
             """On change callback."""
-            if sensor.trace:
-                _LOG._log(LOG_TRACE, "Queue update %s=%s", (sensor.id, val))
             if ist.elinter and ist.lifecycle != "running":
                 _LOG.warning("Ignoring command for offline inverter: %s", sensor.id)
                 return
-            oldq = ist.write_queue.get(sensor)
-            ist.write_queue[sensor] = val
-            if oldq == val:
+            old_val = ist.write_queue.get(sensor)
+            if old_val == val:
+                if sensor.trace:
+                    _LOG._log(
+                        LOG_TRACE,
+                        "Queue already contains this update %s=%s",
+                        (sensor.id, val),
+                    )
                 return
-            if oldq is not None:
+            if old_val is not None:
                 _LOG.warning(
-                    "Write queued for %s. Skipped %s, queueing %s",
+                    "Skipping write of %s=%s, for new value %s (back of queue)",
                     sensor.id,
-                    oldq,
+                    old_val,
                     val,
                 )
+                ist.write_queue.move_to_end(sensor)
+            if sensor.trace:
+                _LOG._log(LOG_TRACE, "Queue update %s=%s", (sensor.id, val))
+            ist.write_queue[sensor] = val
             if ist.elinter is None:
                 await self.publish(val)
 
@@ -187,7 +195,6 @@ class ASensor:
                 self.entity = MQTTSensorEntity(**ent, suggested_display_precision=1)
             return self.entity
 
-        on_command = self._command_callback(ist, sensor)
         ent["entity_category"] = "config"
         ent["icon"] = hass_default_rw_icon(unit=sensor.unit)
 
@@ -204,7 +211,7 @@ class ASensor:
                 suggested_display_precision=2
                 if logger and abs(sensor.factor) == 0.01
                 else 1,
-                on_command=on_command,
+                on_command=self._on_change_factory(ist, sensor),
             )
             return self.entity
 
@@ -212,7 +219,7 @@ class ASensor:
             self.entity = MQTTSwitchEntity(
                 **ent,
                 command_topic=command_topic,
-                on_command=on_command,
+                on_command=self._on_change_factory(ist, sensor),
             )
             return self.entity
 
@@ -221,7 +228,7 @@ class ASensor:
                 **ent,
                 command_topic=command_topic,
                 options=sensor.available_values(),
-                on_command=on_command,
+                on_command=self._on_change_factory(ist, sensor),
             )
             return self.entity
 
@@ -233,7 +240,7 @@ class ASensor:
                 options=timer_choices(sensor, ist.state, OPT.prog_time_interval)
                 if logger
                 else sensor.available_values(OPT.prog_time_interval, ist.state),
-                on_command=on_command,
+                on_command=self._on_change_factory(ist, sensor),
             )
             return self.entity
 
@@ -242,7 +249,7 @@ class ASensor:
         self.entity = MQTTTextEntity(
             **ent,
             command_topic=command_topic,
-            on_command=on_command,
+            on_command=self._on_change_factory(ist, sensor),
         )
         return self.entity
 

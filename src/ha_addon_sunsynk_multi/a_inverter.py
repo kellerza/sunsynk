@@ -4,11 +4,12 @@ import asyncio
 import logging
 import statistics
 import time
-from collections.abc import Iterable, Iterator
+from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
 
-from mqtt_entity import MQTTDevice, MQTTSensorEntity, MQTTSwitchEntity
+from mqtt_entity import MQTTDevice, MQTTNumberEntity, MQTTSensorEntity, MQTTSwitchEntity
 
 from sunsynk.connection import ModbusConnection
 from sunsynk.elinter import ElinterUnit
@@ -58,6 +59,7 @@ class AInverter:
     )
     """MQTT Device for the inverter."""
 
+    _limits_changed: bool = field(default=False, init=False)
     read_errors: int = field(default=0, init=False)
 
     lifecycle: AInverterLifecycle = field(default="starting", init=False)
@@ -66,8 +68,10 @@ class AInverter:
     _stale_quiet_until: float = 0
     _stale_enter_at: float = 0
 
-    write_queue: dict[Sensor, str | int | float | bool] = field(default_factory=dict)
-    """Write queue for RWSensors."""
+    write_queue: OrderedDict[Sensor, str | int | float | bool] = field(
+        default_factory=OrderedDict
+    )
+    """FIFO write queue for RWSensors; updates preserve a sensor's queue position."""
 
     # Reporting stats
     entity_timeout: MQTTSensorEntity = field(init=False)
@@ -224,16 +228,6 @@ class AInverter:
         """Return the logger for this inverter, if configured."""
         return self.inv.unit if isinstance(self.inv.unit, ElinterUnit) else None
 
-    def pending_writes(self) -> Iterator[tuple[Sensor, ValType]]:
-        """Process verified commands in arrival order, then resume polling."""
-        if self.elinter:
-            for sensor in list(self.write_queue):
-                if sensor in self.write_queue:
-                    yield sensor, self.write_queue.pop(sensor)
-        else:
-            while self.write_queue:
-                yield self.write_queue.popitem()
-
     async def write_sensor(
         self, sensor: RWSensor, value: ValType, *, msg: str = ""
     ) -> None:
@@ -269,6 +263,10 @@ class AInverter:
 
     async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
         """Publish state to HASSH."""
+        # HA rejects values outside the last advertised range.
+        if self._limits_changed:
+            await MQTT.publish_discovery_info()
+            self._limits_changed = False
         for state, value in states.items():
             # Entity was never created, don't publish state
             if not state.entity:
@@ -375,7 +373,13 @@ class AInverter:
             elif sensor.id not in ids:
                 continue
             try:
+                old = s.entity
                 s.entity = s.create_entity(self)  # type: ignore[arg-type]
+                if isinstance(s.entity, MQTTNumberEntity) and (
+                    not isinstance(old, MQTTNumberEntity)
+                    or (old.min, old.max) != (s.entity.min, s.entity.max)
+                ):
+                    self._limits_changed = True
                 self.mqtt_dev.components[s.opt.sensor.id] = s.entity
             except Exception as err:
                 _LOG.error("Could not create MQTT entity for %s: %s", s, err)

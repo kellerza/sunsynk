@@ -26,11 +26,10 @@ from sunsynk.elinter_controls import (
     BUILTINS,
     TIMER_CONTROLS,
     command_words,
-    matches,
     valid_timer_change,
 )
 from sunsynk.helpers import RegType, ValType
-from sunsynk.rwsensors import NumberRWSensor, RWSensor, TimeRWSensor
+from sunsynk.rwsensors import NumberRWSensor, RWSensor, SystemTimeRWSensor, TimeRWSensor
 from sunsynk.state import InverterState
 
 _LOG = logging.getLogger(__name__)
@@ -198,7 +197,13 @@ class ElinterUnit:
             try:
                 await self._check_identity()
                 actual = tuple(await self._read(address, len(words)))
-                confirmed = matches(sensor, words, actual, sent)
+                confirmed = actual == words
+                if isinstance(sensor, SystemTimeRWSensor):
+                    confirmed = sensor.verify_write(
+                        sensor.reg_to_value(words),
+                        sensor.reg_to_value(actual),
+                        monotonic() - sent,
+                    )
             except (ValueError, *LINK_ERRORS) as exc:
                 raise WriteUnconfirmed(
                     f"Outcome unknown. Check the inverter. {exc}"

@@ -17,7 +17,7 @@ from ha_addon_sunsynk_multi.sensor_callback import build_callback_schedule
 from ha_addon_sunsynk_multi.sensor_options import DEFS, SOPT, SensorOption
 from ha_addon_sunsynk_multi.timer_schedule import Schedule
 from sunsynk.definitions.single_phase import SENSORS
-from sunsynk.elinter import ElinterUnit
+from sunsynk.elinter import ElinterUnit, WriteUnconfirmed
 from sunsynk.elinter_controls import BUILTINS
 from sunsynk.rwsensors import NumberRWSensor
 from sunsynk.solarman import SolarmanUnit
@@ -264,17 +264,30 @@ async def test_verified_write_on_poll_tick(logger_options: InverterOptions) -> N
             publish.assert_awaited_once_with(states={ist.ss[charge.id]: "Allow Grid"})
 
 
-def test_adjacent_slots_in_order(logger_options: InverterOptions) -> None:
-    """Move the later slot first so that the previous slot can use its old time."""
+async def test_unconfirmed_write(
+    logger_options: InverterOptions, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A lost readback must not publish the requested value or replay the write."""
     logger_options.elinter_allow_writes = True
     init_driver(Options(inverters=[logger_options]))
     (ist,) = STATE
-    ist.write_queue[BUILTINS["prog5_time"]] = "18:00"
-    ist.write_queue[BUILTINS["prog4_time"]] = "17:00"
-    assert [(s.id, v) for s, v in ist.pending_writes()] == [
-        ("prog5_time", "18:00"),
-        ("prog4_time", "17:00"),
-    ]
+    ist.lifecycle = "running"
+    sensor = BUILTINS["prog1_power"]
+    ist.write_queue[sensor] = 3900
+    with (
+        patch.dict(SOPT, clear=True),
+        patch.object(
+            ElinterUnit, "write_sensor", side_effect=WriteUnconfirmed("timeout")
+        ) as write,
+        patch.object(ist, "publish_sensors") as publish,
+    ):
+        build_callback_schedule(ist)
+        await ist.cb.callback(1)
+        await ist.cb.callback(2)
+        await asyncio.sleep(0)
+        write.assert_awaited_once_with(sensor, 3900)
+        publish.assert_not_awaited()
+        assert "Unconfirmed write to prog1_power" in caplog.text
 
 
 async def test_elinter_conflicting_dongle(logger_options: InverterOptions) -> None:

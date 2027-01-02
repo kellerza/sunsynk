@@ -3,7 +3,6 @@
 import asyncio
 import struct
 from collections.abc import AsyncIterator
-from time import monotonic
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -15,7 +14,6 @@ from ha_addon_sunsynk_multi.options import InverterOptions, Options
 from sunsynk.elinter import ElinterUnit, LoggerBusy, WriteUnconfirmed
 from sunsynk.elinter_controls import (
     BUILTINS,
-    matches,
     timer_choices,
     valid_timer_change,
 )
@@ -355,15 +353,21 @@ async def test_no_raw_access() -> None:
         await writable_unit().write_registers(256, [1200])
 
 
-def test_clock_rollover() -> None:
-    """A second can pass between setting and reading the clock."""
-    clock = BUILTINS["date_time"]
-    before = (0x1A0C, 0x1F17, 0x3B3B)
-    after = (0x1B01, 0x0100, 0)
-    sent = monotonic()
-    assert matches(clock, before, after, sent)
-    assert not matches(clock, after, before, sent)
-    assert not matches(clock, before, (0x1B01, 0x0100, 0x100), sent)
+async def test_clock_rollover() -> None:
+    """Verify one three-register clock write across midnight."""
+    unit = writable_unit()
+    log = Logger()
+
+    async def advance(frame: bytes) -> bytes:
+        reply = await log.post(frame)
+        if frame[1] == 16:
+            log.words.update({22: 0x1B01, 23: 0x0100, 24: 0})
+        return reply
+
+    with patch.object(unit, "_post", side_effect=advance), patch("asyncio.sleep"):
+        actual = await unit.write_sensor(BUILTINS["date_time"], "2026-12-31 23:59:59")
+    assert actual == (0x1B01, 0x0100, 0)
+    assert log.writes == [(22, [0x1A0C, 0x1F17, 0x3B3B])]
 
 
 async def test_changed_identity_on_confirmation() -> None:

@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from time import monotonic
 
 from mqtt_entity.utils import BOOL_OFF, BOOL_ON
 
@@ -70,15 +69,6 @@ def command_words(
     if sensor.bitmask:
         return (patch_bitmask(current[0], words[0], sensor.bitmask),)
     return words
-
-
-def matches(sensor: RWSensor, requested: RegType, actual: RegType, sent: float) -> bool:
-    """Allow the inverter clock to advance while the command is being verified."""
-    if not isinstance(sensor, SystemTimeRWSensor):
-        return requested == actual
-    before = datetime.strptime(str(sensor.reg_to_value(requested)), CLOCK_FORMAT)
-    after = datetime.strptime(str(sensor.reg_to_value(actual)), CLOCK_FORMAT)
-    return 0 <= (after - before).total_seconds() <= monotonic() - sent + 1
 
 
 def valid_timer_change(times: list[int], index: int, start: int) -> bool:

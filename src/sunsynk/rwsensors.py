@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 
 from mqtt_entity.utils import BOOL_OFF, BOOL_ON
@@ -27,6 +28,12 @@ _LOG = logging.getLogger(__name__)
 @dataclass(slots=True, eq=False)
 class RWSensor(Sensor):
     """Read & write sensor."""
+
+    def verify_write(
+        self, expected: ValType, actual: ValType, elapsed_seconds: float
+    ) -> bool:
+        """Return whether a readback value verifies the requested write."""
+        return expected == actual
 
     def reg(self, *regs: int, msg: str = "") -> RegType:
         """Check the registers are within the bitmask."""
@@ -80,7 +87,8 @@ class NumberRWSensor(RWSensor):
         fval = float(value)  # type:ignore[arg-type]
         minv = state.resolve_num(self.min, 0)
         maxv = state.resolve_num(self.max, 100)
-        val = int(max(minv, min(maxv, fval)) / abs(self.factor))
+        # round, 2.3 / 0.1 = 22.999999999999996
+        val = round(max(minv, min(maxv, fval)) / abs(self.factor))
         return self.reg(
             *pack_value(val, bits=len(self.address) * 16, signed=self.factor < 0)
         )
@@ -186,6 +194,7 @@ class SystemTimeRWSensor(RWSensor):
 
     retain: ClassVar[bool] = False
     year_offset: int = 2000
+    clock_readback_tolerance: ClassVar[timedelta] = timedelta(seconds=1)
 
     def __post_init__(self, address0: RegType | int) -> None:
         """Run post init."""
@@ -221,6 +230,25 @@ class SystemTimeRWSensor(RWSensor):
         mn = (regs[2] & 0xFF00) >> 8
         s = regs[2] & 0xFF
         return f"{y}-{m:02}-{d:02} {h}:{mn:02}:{s:02}"
+
+    def verify_write(
+        self, expected: ValType, actual: ValType, elapsed_seconds: float
+    ) -> bool:
+        """Allow the inverter clock to advance during verification."""
+        if expected == actual:
+            return True
+        if not isinstance(expected, str) or not isinstance(actual, str):
+            return False
+
+        clock_format = "%Y-%m-%d %H:%M:%S"
+        expected_time = datetime.strptime(expected, clock_format)
+        actual_time = datetime.strptime(actual, clock_format)
+        elapsed = timedelta(seconds=elapsed_seconds)
+        return (
+            timedelta()
+            <= actual_time - expected_time
+            <= elapsed + self.clock_readback_tolerance
+        )
 
 
 @dataclass(slots=True, eq=False)
