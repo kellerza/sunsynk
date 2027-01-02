@@ -25,6 +25,9 @@
 - Three-phase `grid_standard`: add options 13-20 and 23-28 (EN50549_1, G98/G99, NRS097, …). #711
 - Number sensors: round to the nearest register value when writing. Some settings were written one
   step too low, e.g. a generator max operating time of 2.3 hours was written as 2.2.
+- Three-phase `battery_type`: coordinate registers 111 (Battery Operate Mode) and 98 (Control Mode)
+  so switching to `Lithium (Use BMS)` restores Lithium mode instead of `Use Battery %`, and expose
+  the `Use Battery %` option. #710
 
 ## Release 1.3.0
 
