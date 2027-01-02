@@ -29,7 +29,7 @@ _LOG = logging.getLogger(__name__)
 class RWSensor(Sensor):
     """Read & write sensor."""
 
-    def write_matches(
+    def verify_write(
         self, expected: ValType, actual: ValType, elapsed_seconds: float
     ) -> bool:
         """Return whether a readback value verifies the requested write."""
@@ -231,7 +231,7 @@ class SystemTimeRWSensor(RWSensor):
         s = regs[2] & 0xFF
         return f"{y}-{m:02}-{d:02} {h}:{mn:02}:{s:02}"
 
-    def write_matches(
+    def verify_write(
         self, expected: ValType, actual: ValType, elapsed_seconds: float
     ) -> bool:
         """Allow the inverter clock to advance during verification."""

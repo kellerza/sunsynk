@@ -182,52 +182,14 @@ class Sunsynk:
             delay_multiplier = 2 ** (attempt - 1)
             await asyncio.sleep(WRITE_SPACING * delay_multiplier)
             try:
-                attempt_regs = regs
-                if sensor.bitmask:
-                    current = (
-                        await self.read_holding_registers(sensor.address[0], 1)
-                    )[0]
-                    attempt_regs = (
-                        patch_bitmask(current, regs[0], sensor.bitmask),
-                        *regs[1:],
-                    )
-                    msg = f"[Register {current}-->{attempt_regs[0]}]"
-
-                for idx, addr in enumerate(sensor.address):
-                    if idx:
-                        await asyncio.sleep(0.05)
-                    if not await self.write_register(
-                        address=addr, value=attempt_regs[idx]
-                    ):
-                        raise OSError(f"Failed to write register {addr}")
+                attempt_regs = await self._refresh_bitmask_registers(sensor, regs)
+                await self._write_registers(sensor, attempt_regs)
 
                 await asyncio.sleep(WRITE_READ_DELAY * delay_multiplier)
-                readback_map: dict[int, int] = {}
-                for group in group_sensors(
-                    [sensor],
-                    allow_gap=self.allow_gap,
-                    max_group_size=self.read_sensors_batch_size,
-                ):
-                    start = group[0]
-                    length = group[-1] - start + 1
-                    readback = await self.read_holding_registers(start, length)
-                    if len(readback) != length:
-                        raise OSError(
-                            f"Response length mismatch reading {length} "
-                            f"registers from {start}: got {len(readback)}"
-                        )
-                    readback_map.update(register_map(start, readback))
-
-                if any(addr not in readback_map for addr in sensor.address):
-                    raise OSError(
-                        f"Missing readback registers for sensor {sensor.id}: "
-                        f"{sensor.address}"
-                    )
-                readback = tuple(readback_map[addr] for addr in sensor.address)
-
+                readback = await self._read_sensor_registers(sensor)
                 actual_value = sensor.reg_to_value(readback)
                 elapsed_seconds = time.monotonic() - write_started
-                if sensor.write_matches(expected_value, actual_value, elapsed_seconds):
+                if sensor.verify_write(expected_value, actual_value, elapsed_seconds):
                     self.state.update(dict(zip(sensor.address, readback, strict=True)))
                     return
 
@@ -257,6 +219,50 @@ class Sunsynk:
             f"Failed to verify write for {sensor.id} after "
             f"{WRITE_VERIFY_ATTEMPTS} attempts"
         ) from last_error
+
+    async def _refresh_bitmask_registers(
+        self, sensor: RWSensor, regs: tuple[int, ...]
+    ) -> tuple[int, ...]:
+        if not sensor.bitmask:
+            return regs
+        current = (await self.read_holding_registers(sensor.address[0], 1))[0]
+        return (
+            patch_bitmask(current, regs[0], sensor.bitmask),
+            *regs[1:],
+        )
+
+    async def _write_registers(
+        self, sensor: RWSensor, regs: tuple[int, ...]
+    ) -> None:
+        for idx, addr in enumerate(sensor.address):
+            if idx:
+                await asyncio.sleep(0.05)
+            if not await self.write_register(address=addr, value=regs[idx]):
+                raise OSError(f"Failed to write register {addr}")
+
+    async def _read_sensor_registers(self, sensor: RWSensor) -> tuple[int, ...]:
+        readback_map: dict[int, int] = {}
+        for group in group_sensors(
+            [sensor],
+            allow_gap=self.allow_gap,
+            max_group_size=self.read_sensors_batch_size,
+        ):
+            start = group[0]
+            length = group[-1] - start + 1
+            readback = await self.read_holding_registers(start, length)
+            if len(readback) != length:
+                raise OSError(
+                    f"Response length mismatch reading {length} "
+                    f"registers from {start}: got {len(readback)}"
+                )
+            readback_map.update(register_map(start, readback))
+
+        missing = [addr for addr in sensor.address if addr not in readback_map]
+        if missing:
+            raise OSError(
+                f"Missing readback registers for sensor {sensor.id}: {missing}"
+            )
+        return tuple(readback_map[addr] for addr in sensor.address)
 
     async def read_holding_registers(self, start: int, length: int) -> Sequence[int]:
         """Read holding registers (FC03)."""
