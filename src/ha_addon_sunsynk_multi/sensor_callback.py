@@ -95,6 +95,8 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
                 continue
             sensors_to_publish.add(ist.ss[sensor.id])
 
+        await ist.publish_discovery_if_limits_changed()
+
         # add all read items
         for sec, srun in ist.sched.read.items():
             if now % sec == 0 or srun.next_run <= now:

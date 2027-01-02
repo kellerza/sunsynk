@@ -83,6 +83,28 @@ async def test_write_queue_delegates_verification_to_sunsynk() -> None:
         SOPT.update(original_sopts)
 
 
+async def test_write_queue_publishes_changed_discovery() -> None:
+    """Publish discovery immediately after flushing a queued write."""
+    original_sopts = list(SOPT.items())
+    SOPT.clear()
+    try:
+        ist = ist_factory()
+        sensor = NumberRWSensor(1, "setting")
+        ist.write_queue[sensor] = 7
+        ist.ss[sensor.id] = Mock()
+        ist.state = InverterState()
+        ist.write_sensor = AsyncMock()  # type: ignore[method-assign]
+        ist.publish_discovery_if_limits_changed = AsyncMock()  # type: ignore[method-assign]
+        build_callback_schedule(ist)
+
+        await ist.cb.callback(1)
+
+        ist.publish_discovery_if_limits_changed.assert_awaited_once_with()  # type: ignore[attr-defined]
+    finally:
+        SOPT.clear()
+        SOPT.update(original_sopts)
+
+
 async def test_build_callback_schedule() -> None:
     """Test build_callback_schedule."""
     SOPT.clear()

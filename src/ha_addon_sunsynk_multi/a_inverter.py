@@ -252,12 +252,16 @@ class AInverter:
             return False
         return True
 
-    async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
-        """Publish state to HASSH."""
-        # HA rejects values outside the last advertised range.
+    async def publish_discovery_if_limits_changed(self) -> None:
+        """Publish discovery immediately when a number min/max changed."""
         if self._limits_changed:
             await MQTT.publish_discovery_info()
             self._limits_changed = False
+
+    async def publish_sensors(self, *, states: dict[ASensor, ValType]) -> None:
+        """Publish state to HASSH."""
+        # HA rejects values outside the last advertised range.
+        await self.publish_discovery_if_limits_changed()
         for state, value in states.items():
             # Entity was never created, don't publish state
             if not state.entity:
