@@ -177,6 +177,7 @@ class Sunsynk:
 
         expected_value = sensor.reg_to_value(regs)
         last_error: Exception | None = None
+        write_started = time.monotonic()
         for attempt in range(1, WRITE_VERIFY_ATTEMPTS + 1):
             delay_multiplier = 2 ** (attempt - 1)
             await asyncio.sleep(WRITE_SPACING * delay_multiplier)
@@ -225,7 +226,8 @@ class Sunsynk:
                 readback = tuple(readback_map[addr] for addr in sensor.address)
 
                 actual_value = sensor.reg_to_value(readback)
-                if actual_value == expected_value:
+                elapsed_seconds = time.monotonic() - write_started
+                if sensor.write_matches(expected_value, actual_value, elapsed_seconds):
                     self.state.update(dict(zip(sensor.address, readback, strict=True)))
                     return
 

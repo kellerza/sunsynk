@@ -9,7 +9,7 @@ import pytest
 from modbus_connection import ModbusProtocolError
 
 from sunsynk import Sunsynk
-from sunsynk.rwsensors import NumberRWSensor
+from sunsynk.rwsensors import NumberRWSensor, SystemTimeRWSensor
 from sunsynk.sensors import Sensor
 from sunsynk.state import InverterState
 
@@ -197,6 +197,60 @@ async def test_ss_write_sensor_maps_readback_to_sensor_addresses(
         ]
     )
     assert state.registers == {1: 2, 3: 1}
+
+
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_accepts_elapsed_clock_time(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """Clock readback may advance while write verification is in progress."""
+    ss = _ss()
+    ss.state = state
+    sensor = SystemTimeRWSensor((22, 23, 24), "Date time")
+    state.track(sensor)
+    rhr.return_value = [0x1901, 0x0100, 0x0001]
+    wreg.return_value = True
+
+    await ss.write_sensor(sensor, "2025-01-01 00:00:00")
+
+    wreg.assert_has_awaits(
+        [
+            call(address=22, value=0x1901),
+            call(address=23, value=0x0100),
+            call(address=24, value=0x0000),
+        ]
+    )
+    assert wreg.await_count == 3
+    assert rhr.await_count == 1
+
+
+@patch("sunsynk.sunsynk.asyncio.sleep", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.read_holding_registers", new_callable=AsyncMock)
+@patch("sunsynk.Sunsynk.write_register", new_callable=AsyncMock)
+async def test_ss_write_sensor_rejects_clock_time_outside_tolerance(
+    wreg: AsyncMock,
+    rhr: AsyncMock,
+    sleep: AsyncMock,
+    state: InverterState,
+) -> None:
+    """Clock readback beyond elapsed time plus one second must retry."""
+    ss = _ss()
+    ss.state = state
+    sensor = SystemTimeRWSensor((22, 23, 24), "Date time")
+    state.track(sensor)
+    rhr.return_value = [0x1901, 0x0100, 0x0005]
+    wreg.return_value = True
+
+    with pytest.raises(OSError, match="Failed to verify write"):
+        await ss.write_sensor(sensor, "2025-01-01 00:00:00")
+
+    assert wreg.await_count == 15
+    assert rhr.await_count == 5
 
 
 @patch("sunsynk.Sunsynk.read_holding_registers")
