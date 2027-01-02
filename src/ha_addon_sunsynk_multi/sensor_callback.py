@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Self
 
 from sunsynk import WATT, RWSensor, Sensor, ValType
+from sunsynk.elinter import WriteUnconfirmed
 from sunsynk.utils import pretty_table, table_data
 
 from .a_inverter import AInverter
@@ -84,24 +85,32 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
         await ist.inv.connect()  # Check that we are connected #395
 
         # Flush pending writes
+        verified: set[Sensor] = set()
         while ist.write_queue:
-            sensor, value = ist.write_queue.popitem()
+            if verified and next(iter(ist.write_queue)) in verified:
+                break  # Publish this change before handling a second one for the same setting.
+            sensor, value = ist.write_queue.popitem(last=False)
             if not isinstance(sensor, RWSensor):
                 continue
-            await asyncio.sleep(0.1)
             try:
                 await ist.write_sensor(sensor, value)
-                await asyncio.sleep(0.05)
-                await ist.read_sensors(sensors=[sensor], msg=sensor.name)
-                sensors_to_publish.add(ist.ss[sensor.id])
+            except WriteUnconfirmed as err:
+                _LOG.warning("Unconfirmed write to %s: %s", sensor.id, err)
+                continue
             except Exception as err:
                 _LOG.error("Failed to write %s=%s: %s", sensor.id, value, err)
+                continue
+            if ist.elinter:
+                verified.add(sensor)
+            else:
+                sensors_to_publish.add(ist.ss[sensor.id])
 
         # add all read items
         for sec, srun in ist.sched.read.items():
             if now % sec == 0 or srun.next_run <= now:
                 sensors_to_read.update(s.sensor for s in srun.sensors)
                 srun.next_run = now + sec
+        sensors_to_read.difference_update(verified)
         # perform the read
         if sensors_to_read:
             _LOG.debug("Read: %s", len(sensors_to_read))
@@ -112,7 +121,8 @@ def build_callback_schedule(ist: AInverter) -> None:  # noqa: PLR0915
             sensors_to_publish.update(ist.ss[s.id] for s in sensors_to_read)
 
         # Publish to MQTT
-        pub: dict[ASensor, ValType] = {}
+        # A scheduled read of a shared register can hide a change from history.
+        pub: dict[ASensor, ValType] = {ist.ss[s.id]: ist.state[s] for s in verified}
         # Check significant change reporting
         for asen in sensors_to_publish:
             sensor = asen.opt.sensor

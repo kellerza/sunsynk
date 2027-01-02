@@ -23,6 +23,10 @@ from sunsynk.state import InverterState, group_sensors, register_map
 
 _LOG = logging.getLogger(__name__)
 
+WRITE_SPACING = 0.1
+WRITE_READ_DELAY = 0.1
+WRITE_VERIFY_ATTEMPTS = 5
+
 
 def _exc_label(err: BaseException) -> str:
     """Type name, plus message when the exception string is empty (TimeoutError)."""
@@ -157,20 +161,19 @@ class Sunsynk:
     async def write_sensor(
         self, sensor: RWSensor, value: ValType, *, msg: str = ""
     ) -> None:
-        """Write a sensor."""
+        """Write and verify a sensor."""
+        from sunsynk.elinter import ElinterUnit  # noqa: PLC0415
+
+        if isinstance(self.unit, ElinterUnit):
+            # The logger may have applied a write even if the HTTP response was lost.
+            actual = await self.unit.write_sensor(sensor, value)
+            self.state.update(dict(zip(sensor.address, actual, strict=True)))
+            return
         regs = sensor.value_to_reg(value, self.state)
-        # if bitmask we should READ the register first!!!
         if sensor.bitmask:
             _LOG.debug("0 - %s", regs)
             regs = sensor.reg(*regs, msg=f"while setting value = {value}")
             _LOG.debug("1 - %s", regs)
-            val1 = regs[0]
-            r_r = await self.read_holding_registers(sensor.address[0], 1)
-            _LOG.debug("r_r - %s", r_r)
-            val0 = r_r[0]
-            regs0 = patch_bitmask(val0, val1, sensor.bitmask)
-            regs = (regs0, *regs[1:])
-            msg = f"[Register {val0}-->{val1}]"
 
         if sensor.trace:
             _LOG._log(
@@ -178,12 +181,93 @@ class Sunsynk:
                 "Writing sensor %s=%s Registers:%s %s",
                 (sensor.id, value, hex_str(regs, address=sensor.address), msg),
             )
+
+        expected_value = sensor.reg_to_value(regs)
+        last_error: Exception | None = None
+        write_started = time.monotonic()
+        for attempt in range(1, WRITE_VERIFY_ATTEMPTS + 1):
+            delay_multiplier = 2 ** (attempt - 1)
+            await asyncio.sleep(WRITE_SPACING * delay_multiplier)
+            try:
+                attempt_regs = await self._refresh_bitmask_registers(sensor, regs)
+                await self._write_registers(sensor, attempt_regs)
+
+                await asyncio.sleep(WRITE_READ_DELAY * delay_multiplier)
+                readback = await self._read_sensor_registers(sensor)
+                actual_value = sensor.reg_to_value(readback)
+                elapsed_seconds = time.monotonic() - write_started
+                if sensor.verify_write(expected_value, actual_value, elapsed_seconds):
+                    self.state.update(dict(zip(sensor.address, readback, strict=True)))
+                    return
+
+                last_error = OSError(
+                    f"readback mismatch: requested {expected_value}, read {actual_value}"
+                )
+                _LOG.warning(
+                    "Could not verify write for %s: requested %s, read %s "
+                    "(attempt %s/%s); retrying",
+                    sensor.id,
+                    expected_value,
+                    actual_value,
+                    attempt,
+                    WRITE_VERIFY_ATTEMPTS,
+                )
+            except Exception as err:
+                last_error = err
+                _LOG.warning(
+                    "Write verification failed for %s (attempt %s/%s): %s",
+                    sensor.id,
+                    attempt,
+                    WRITE_VERIFY_ATTEMPTS,
+                    err,
+                )
+
+        raise OSError(
+            f"Failed to verify write for {sensor.id} after "
+            f"{WRITE_VERIFY_ATTEMPTS} attempts"
+        ) from last_error
+
+    async def _refresh_bitmask_registers(
+        self, sensor: RWSensor, regs: tuple[int, ...]
+    ) -> tuple[int, ...]:
+        if not sensor.bitmask:
+            return regs
+        current = (await self.read_holding_registers(sensor.address[0], 1))[0]
+        return (
+            patch_bitmask(current, regs[0], sensor.bitmask),
+            *regs[1:],
+        )
+
+    async def _write_registers(self, sensor: RWSensor, regs: tuple[int, ...]) -> None:
         for idx, addr in enumerate(sensor.address):
             if idx:
                 await asyncio.sleep(0.05)
             if not await self.write_register(address=addr, value=regs[idx]):
                 raise OSError(f"Failed to write register {addr}")
-            self.state.registers[addr] = regs[idx]
+
+    async def _read_sensor_registers(self, sensor: RWSensor) -> tuple[int, ...]:
+        readback_map: dict[int, int] = {}
+        for group in group_sensors(
+            [sensor],
+            allow_gap=self.allow_gap,
+            max_group_size=self.read_sensors_batch_size,
+        ):
+            start = group[0]
+            length = group[-1] - start + 1
+            readback = await self.read_holding_registers(start, length)
+            if len(readback) != length:
+                raise OSError(
+                    f"Response length mismatch reading {length} "
+                    f"registers from {start}: got {len(readback)}"
+                )
+            readback_map.update(register_map(start, readback))
+
+        missing = [addr for addr in sensor.address if addr not in readback_map]
+        if missing:
+            raise OSError(
+                f"Missing readback registers for sensor {sensor.id}: {missing}"
+            )
+        return tuple(readback_map[addr] for addr in sensor.address)
 
     async def read_holding_registers(self, start: int, length: int) -> Sequence[int]:
         """Read holding registers (FC03)."""

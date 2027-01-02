@@ -59,11 +59,12 @@ class InverterOptions:
     ha_prefix: str = ""
     serial_nr: str = ""
     dongle_serial_number: int = 0
+    elinter_allow_writes: bool = False
 
 
 DRIVER_ERROR_MSG = (
     "DRIVER is obsolete; remove it and use PORT schemes "
-    "(tcp://, serial-tcp://, udp://, /dev/..., or solarman-tcp://)."
+    "(tcp://, serial-tcp://, udp://, /dev/..., solarman-tcp:// or elinter://)."
 )
 
 
@@ -129,6 +130,10 @@ class Options(MQTTOptions):
                     )
                     inv.port = normalized
 
+            if (inv.port or self.debug_device).startswith(
+                "elinter://"
+            ) and inv.dongle_serial_number:
+                raise ValueError("Do not set DONGLE_SERIAL_NUMBER for E-Linter")
             if is_solarman_port(inv.port) or bool(inv.dongle_serial_number):
                 try:
                     rewritten = as_solarman_port(inv.port)
@@ -165,6 +170,17 @@ class Options(MQTTOptions):
         self, value: dict, log_lvl: int = logging.DEBUG, log_msg: str = ""
     ) -> None:
         """Load options from dict."""
+        # The converter turns any non-empty string, including "false", into True.
+        for key, entries in value.items():
+            if key.lower() != "inverters" or not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, dict) and any(
+                    name.lower() == "elinter_allow_writes"
+                    and not isinstance(flag, bool)
+                    for name, flag in entry.items()
+                ):
+                    raise ValueError("ELINTER_ALLOW_WRITES must be a boolean")
         super().load_dict(value, log_lvl, log_msg)
 
         if isinstance(self.sensor_overrides, list):

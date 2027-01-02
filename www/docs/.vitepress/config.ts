@@ -89,6 +89,7 @@ export default defineConfig({
                 text: "Adaptors & Wiring",
                 link: "/guide/wiring",
               },
+              { text: "Sunsynk loggers", link: "/guide/loggers" },
               { text: "Fault Finding", link: "/guide/fault-finding" },
               {
                 text: "Standalone Deployment",

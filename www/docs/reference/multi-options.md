@@ -102,6 +102,9 @@ Sensor ids, groups, and custom sensors are listed under [definitions](./definiti
 - `DONGLE_SERIAL_NUMBER` – Required for `solarman-tcp://`. A non-zero value also remaps `tcp://host`
   to Solarman.
 
+- <i-mdi-dev-to class="vp-edge-option-icon" /> `ELINTER_ALLOW_WRITES` – Enable
+  [E-Linter controls](../guide/loggers#optional-controls) (default `false`).
+
 - `PORT` – Transport URL or serial path. See [Port](#port).
 
 ### Port
@@ -113,6 +116,7 @@ Sensor ids, groups, and custom sensors are listed under [definitions](./definiti
 | `udp://host:port`          | Modbus UDP                                          | tmodbus                                                                                                         |
 | `pymodbus-tcp://…`         | Same as `tcp://`                                    | pymodbus backend; prefix any Modbus scheme (see below)                                                          |
 | `pymodbus-serial-udp://…`  | RTU-over-UDP                                        | pymodbus only                                                                                                   |
+| `elinter://192.168.1.182`  | Sunsynk E-Linter logger (local HTTP)                | HTTP on port 80. See [E-Linter setup](../guide/loggers#e-linter).                                               |
 | `solarman-tcp://host:8899` | Solarman / Wi-Fi dongle                             | Set `DONGLE_SERIAL_NUMBER`. Prefer a fixed IP                                                                   |
 | `/dev/ttyUSB0`             | Direct USB RS485                                    | tmodbus. If it fails, try [mbusd](../guide/mbusd) ([issue 131](https://github.com/kellerza/sunsynk/issues/131)) |
 | `""`                       | First inverter only                                 | Uses `DEBUG_DEVICE` from the bottom of the config                                                               |
@@ -168,7 +172,8 @@ Global. Change these when a gateway or RS485 link is unreliable.
   Raising `TIMEOUT` does not add this pause.
 
 - `READ_ATTEMPTS` – Tries per holding-register read (FC03) and write (FC16). Default **3**, max
-  **5**. Worst-case wait per group is `TIMEOUT × READ_ATTEMPTS`.
+  **5**. Allow `TIMEOUT × READ_ATTEMPTS` per group plus any delays between requests.
+  [E-Linter](../guide/loggers#polling) retries reads only.
 
 - `TIMEOUT` – Seconds for connect and each register read/write attempt (default **3**, max **15**).
   Each group is tried `READ_ATTEMPTS` times. Increase on slow links. If timeouts persist, lower

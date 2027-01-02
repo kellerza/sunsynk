@@ -55,6 +55,7 @@ schema:
       HA_PREFIX: str
       MODBUS_ID: int(1,16)
       DONGLE_SERIAL_NUMBER: str?
+      ELINTER_ALLOW_WRITES: bool?
       PORT: str
   SENSOR_DEFINITIONS: list(single-phase|single-phase-16kw|three-phase|three-phase-hv|micro-hybrid-ess)
   SENSOR_OVERRIDES:

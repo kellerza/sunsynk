@@ -6,6 +6,8 @@ from typing import cast
 
 from sunsynk import Sensor, Sunsynk, ValType
 from sunsynk.connection import ModbusConnection, open_connection
+from sunsynk.elinter import ELINTER_SCHEME, ElinterUnit
+from sunsynk.helpers import slug
 from sunsynk.solarman import SolarmanUnit
 from sunsynk.sunsynk import HoldingUnit
 
@@ -57,7 +59,40 @@ def create_sunsynk(opt: Options, iopt: InverterOptions) -> Sunsynk:
     """Build a per-inverter ``Sunsynk`` (shared connection when Modbus)."""
     port = iopt.port or opt.debug_device
 
-    if is_solarman_port(port):
+    if port.startswith(ELINTER_SCHEME):
+        write_serial = ""
+        if iopt.elinter_allow_writes is True:
+            write_serial = iopt.serial_nr.replace("_", "")
+            if (
+                opt.sensor_definitions != "single-phase"
+                or not write_serial.isalnum()
+                or not write_serial.isascii()
+                or not 5 <= len(write_serial) <= 10
+            ):
+                raise ValueError(
+                    "E-Linter writes require single-phase and the inverter serial number"
+                )
+        names = list(opt.sensors)
+        if opt.inverters and opt.inverters[0] is iopt:
+            names.extend(opt.sensors_first_inverter)
+        logger = ElinterUnit(
+            read_attempts=opt.read_attempts,
+            write_serial=write_serial,
+            named_settings=frozenset(slug(name) for name in names),
+            port=port,
+            server_id=iopt.modbus_id,
+            timeout=opt.timeout,
+            message_spacing=opt.read_message_spacing,
+        )
+        ss = Sunsynk(
+            unit=logger,
+            port=port,
+            timeout=opt.timeout,
+            read_attempts=opt.read_attempts,
+            read_sensors_batch_size=min(opt.read_sensors_batch_size, 20),
+            allow_gap=opt.read_allow_gap,
+        )
+    elif is_solarman_port(port):
         if port in AInverter.solarman_ports:
             _LOG.warning("Reusing a Solarman port is not supported (%s)", port)
         AInverter.solarman_ports.add(port)
@@ -97,7 +132,13 @@ def init_driver(opt: Options) -> None:
     STATE.clear()
     AInverter.connections.clear()
     AInverter.solarman_ports.clear()
+    loggers: set[str] = set()
     for idx, inv in enumerate(opt.inverters):
+        port = inv.port or opt.debug_device
+        if port.startswith(ELINTER_SCHEME):
+            if port in loggers:
+                raise ValueError("Use only one inverter per E-Linter logger")
+            loggers.add(port)
         ss = create_sunsynk(opt, inv)
         ist = AInverter(opt=inv, index=idx, inv=ss)
         ss.state = ist.state
